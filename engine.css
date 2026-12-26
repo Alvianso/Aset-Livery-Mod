@@ -1,0 +1,502 @@
+/* =========================================================
+   SimHub SEO — Post Interactive Engine CSS (External / On-Demand)
+   Upload ke: https://bussid3d.netlify.app/engine.css
+   Hanya dimuat otomatis di postingan yang punya:
+   #stsMasterApp, #mod3dApp, #srMasterApp, atau #modGalStatic
+   ========================================================= */
+
+/* =========================================================
+   1. STS MASTER GALLERY + 3D VIEW (.sts-master-card)
+   ========================================================= */
+.sts-master-card, .sts-master-card * { box-sizing: border-box; }
+.sts-master-card {
+  max-width: 640px; margin: 14px auto 22px;
+  background: #121212; border: 1px solid #262626;
+  border-radius: 14px; padding: 14px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35); color: #fff;
+}
+.sts-master-card .tree-toc {
+  border: 1px solid #2a2a2a; border-radius: 10px; background: #1a1a1a;
+  font-size: 13px; text-align: left; color: #fff; margin-bottom: 14px;
+}
+.sts-master-card .toc-header {
+  background: #222; padding: 9px 12px; font-weight: 700;
+  display: flex; justify-content: space-between; align-items: center;
+  border-bottom: 1px solid #2a2a2a; position: relative; border-radius: 10px 10px 0 0;
+}
+.sts-master-card .toc-header-left { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.sts-master-card .toc-icon { cursor: pointer; padding: 0 4px; color: #38bdf8; font-weight: 800; }
+.sts-master-card .toc-help-wrap { position: relative; display: inline-block; }
+.sts-master-card .toc-help-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; background: #0284c7; color: #fff;
+  font-size: 11px; font-weight: 700; border-radius: 50%; cursor: pointer; border: 0; padding: 0;
+}
+.sts-master-card .toc-tooltip {
+  display: none; position: absolute; top: 26px; left: 50%; transform: translateX(-50%);
+  width: 215px; background: #222; color: #fff; padding: 10px 24px 8px 12px;
+  border-radius: 6px; font-size: 11.5px; line-height: 1.4;
+  box-shadow: 0 4px 12px rgba(0,0,0,.5); border: 1px solid #333; z-index: 100;
+}
+.sts-master-card .toc-tooltip.show { display: block; }
+.sts-master-card .tooltip-close { position: absolute; top: 3px; right: 7px; font-size: 15px; color: #94a3b8; cursor: pointer; }
+.sts-master-card .toc-content { padding: 8px 10px; max-height: 220px; overflow-y: auto; }
+.sts-master-card .tree-node { margin: 3px 0; }
+.sts-master-card .tree-label {
+  display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+  border-radius: 6px; cursor: pointer; color: #cbd5e1; font-weight: 600;
+}
+.sts-master-card .tree-label:hover { background: #262626; color: #fff; }
+.sts-master-card .tree-toggle {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; border-radius: 3px; background: #334155;
+  color: #fff; font-size: 11px; font-weight: 700;
+}
+.sts-master-card .tree-children { margin-left: 16px; padding-left: 6px; border-left: 1px dashed #334155; display: none; }
+.sts-master-card .tree-children.open { display: block; }
+.sts-master-card .tree-leaf { padding: 4px 8px; cursor: pointer; color: #38bdf8; font-weight: 500; border-radius: 4px; }
+.sts-master-card .tree-leaf:hover { background: #1e293b; text-decoration: underline; }
+
+.sts-master-card .dls-search-header {
+  font-size: 13.5px; font-weight: 700; margin-bottom: 9px; color: #fff;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.sts-master-card .sts3d-tg {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11px; font-weight: 600; color: #cbd5e1; cursor: pointer; white-space: nowrap;
+}
+.sts-master-card .sts3d-tg input { width: 15px; height: 15px; margin: 0; accent-color: #0284c7; cursor: pointer; }
+.sts-master-card .bussid-category-tags {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px;
+}
+@media (max-width: 420px) { .sts-master-card .bussid-category-tags { grid-template-columns: repeat(2, 1fr); } }
+.sts-master-card .bussid-tag {
+  background: #1e1e1e; color: #e2e8f0; border-radius: 8px; border: 1px solid #2a2a2a;
+  font-size: 11px; font-weight: 600; padding: 7px 6px; cursor: pointer;
+  text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  display: flex; align-items: center; justify-content: center; text-decoration: none;
+}
+.sts-master-card .bussid-tag:hover { background: #0284c7; border-color: #38bdf8; color: #fff; }
+.sts-master-card .bussid-tag.disabled {
+  background: #151515 !important; border-color: #1a1a1a !important;
+  color: #555 !important; text-decoration: line-through !important; cursor: not-allowed !important; opacity: .6;
+}
+.sts-master-card .dls-search-input-wrap { position: relative; margin-bottom: 14px; }
+.sts-master-card .dls-search-icon { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); font-size: 13px; opacity: .55; pointer-events: none; }
+.sts-master-card .dls-search-input {
+  width: 100%; background: #1a1a1a; border: 1px solid #2c2c2c; border-radius: 8px;
+  padding: 9px 12px 9px 34px; color: #fff !important; font-size: 13px; outline: none;
+}
+.sts-master-card .dls-search-input:focus { border-color: #0284c7; }
+.sts-master-card .dls-search-input::placeholder { color: #94a3b8 !important; }
+.sts-master-card .dls-search-dropdown {
+  display: none; position: absolute; top: calc(100% + 5px); left: 0; right: 0;
+  background: #1a1a1a; border: 1px solid #333; border-radius: 8px; max-height: 220px;
+  overflow-y: auto; z-index: 99; box-shadow: 0 8px 20px rgba(0,0,0,.8);
+}
+.sts-master-card .dls-dropdown-item {
+  padding: 8px 10px; font-size: 12.5px; color: #ddd; cursor: pointer;
+  border-bottom: 1px solid #262626; display: flex; align-items: center; gap: 9px;
+}
+.sts-master-card .dls-dropdown-item:hover { background: #262626; color: #fff; }
+.sts-master-card .dls-item-thumb { width: 34px; height: 34px; background: #222; border-radius: 6px; object-fit: cover; flex-shrink: 0; margin: 0; }
+.sts-master-card .dls-item-info { display: flex; flex-direction: column; overflow: hidden; }
+.sts-master-card .dls-item-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sts-master-card .dls-item-path { font-size: 10.5px; color: #94a3b8; }
+
+.sts-master-card .sts-slider-wrapper {
+  position: relative; width: 100%; aspect-ratio: 1 / 1;
+  border-radius: 10px; overflow: hidden; background: #0f0f0f; border: 1px solid #222; scroll-margin-top: 68px;
+}
+.sts-master-card .sts-mobile-slider {
+  display: flex; width: 100%; height: 100%; overflow-x: auto;
+  scroll-snap-type: x mandatory; scroll-behavior: smooth; -webkit-overflow-scrolling: touch;
+}
+.sts-master-card .sts-mobile-slider.no-snap { scroll-snap-type: none !important; }
+.sts-master-card .sts-mobile-slider img {
+  flex: 0 0 100%; width: 100%; height: 100%; object-fit: contain;
+  scroll-snap-align: start; cursor: pointer; user-select: none; margin: 0; border-radius: 0;
+}
+.sts-master-card .sts-nav-btn, .sts-fs-overlay .sts-nav-btn {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  background: rgba(0,0,0,.72); border: 1px solid rgba(255,255,255,.22);
+  width: 34px; height: 34px; border-radius: 50%; font-size: 15px; font-weight: 700;
+  color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; z-index: 5;
+}
+.sts-master-card .sts-nav-btn.left, .sts-fs-overlay .sts-nav-btn.left { left: 8px; }
+.sts-master-card .sts-nav-btn.right, .sts-fs-overlay .sts-nav-btn.right { right: 8px; }
+.sts-master-card .sts-image-title { text-align: center; margin-top: 10px; font-weight: 700; font-size: 14px; color: #fff; }
+.sts-master-card .sts-thumbnail-bar {
+  margin-top: 10px; overflow-x: auto; display: flex; gap: 6px; padding-bottom: 6px; scroll-behavior: smooth;
+}
+.sts-master-card .sts-thumbnail-bar img {
+  width: 54px; height: 54px; object-fit: cover; border-radius: 6px;
+  cursor: pointer; border: 2px solid transparent; flex: 0 0 auto; margin: 0;
+}
+.sts-master-card .sts-thumbnail-bar img.active { border-color: #38bdf8; }
+.sts-master-card .sts-download-box { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 12px; width: 100%; }
+.sts-master-card .sts-download-btn-group, .sts-master-card .sts-password-group,
+.sts-fs-overlay .sts-download-btn-group, .sts-fs-overlay .sts-password-group {
+  display: grid; gap: 6px; width: 100%;
+}
+.sts-master-card .grid-cols-1, .sts-fs-overlay .grid-cols-1 { grid-template-columns: 1fr; }
+.sts-master-card .grid-cols-2, .sts-fs-overlay .grid-cols-2 { grid-template-columns: repeat(2, 1fr); }
+.sts-master-card .grid-cols-3, .sts-fs-overlay .grid-cols-3 { grid-template-columns: repeat(3, 1fr); }
+.sts-master-card .grid-cols-5, .sts-fs-overlay .grid-cols-5 { grid-template-columns: repeat(2, 1fr); }
+.sts-master-card .grid-cols-5 > *:nth-child(5), .sts-fs-overlay .grid-cols-5 > *:nth-child(5) {
+  grid-column: span 2; justify-self: center; max-width: 80%; width: 100%;
+}
+.sts-master-card .sts-btn-main, .sts-master-card .sts-btn-mod,
+.sts-fs-overlay .sts-btn-main, .sts-fs-overlay .sts-btn-mod {
+  padding: 9px 8px; color: #fff !important; text-decoration: none !important;
+  border-radius: 6px; font-size: 12.5px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center; text-align: center; word-break: break-word;
+}
+.sts-master-card .sts-btn-main, .sts-fs-overlay .sts-btn-main { background: #0284c7 !important; }
+.sts-master-card .sts-btn-mod, .sts-fs-overlay .sts-btn-mod { background: #059669 !important; }
+.sts-master-card .sts-password-badge, .sts-fs-overlay .sts-password-badge {
+  position: relative; background: #2a2200; border: 1px dashed #d48806; color: #ffe58f;
+  padding: 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600;
+  cursor: pointer; user-select: none; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; text-align: center;
+}
+.sts-master-card .sts-password-badge .sub-text, .sts-fs-overlay .sts-password-badge .sub-text { font-size: 9.5px; opacity: .7; margin-top: 2px; }
+.sts-master-card .sts-copy-toast, .sts-fs-overlay .sts-copy-toast {
+  display: none; position: absolute; top: -24px; left: 50%; transform: translateX(-50%);
+  background: #059669; color: #fff; padding: 2px 8px; border-radius: 4px; font-size: 10px; font-weight: 700; white-space: nowrap; z-index: 10;
+}
+
+/* Fullscreen Overlay */
+.sts-fs-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,.95);
+  display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 9999; color: #fff;
+}
+.sts-fs-overlay .close-btn {
+  position: absolute; top: 16px; right: 16px; background: #fff; color: #000;
+  width: 34px; height: 34px; border-radius: 50%; border: 0; font-size: 20px; font-weight: 700; cursor: pointer;
+}
+.sts-fs-overlay .fullscreen-download-box { margin: 10px; width: 92vw; max-width: 520px; }
+.sts-fs-overlay .fullscreen-image-wrapper { position: relative; max-width: 92vw; max-height: 64vh; overflow: hidden; }
+.sts-fs-overlay .fs-strip { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-behavior: smooth; }
+.sts-fs-overlay .fs-strip.no-snap { scroll-snap-type: none !important; }
+.sts-fs-overlay .fs-strip img { flex: 0 0 100%; max-width: 92vw; max-height: 64vh; object-fit: contain; border-radius: 8px; scroll-snap-align: start; margin: 0; }
+.sts-fs-overlay .fullscreen-thumbs { margin-top: 12px; display: flex; gap: 6px; overflow-x: auto; padding: 6px 10px; max-width: 92vw; }
+.sts-fs-overlay .fullscreen-thumbs img { width: 48px; height: 48px; object-fit: cover; border-radius: 5px; cursor: pointer; border: 2px solid transparent; flex: 0 0 auto; margin: 0; }
+.sts-fs-overlay .fullscreen-thumbs img.active { border-color: #38bdf8; }
+
+/* 3D View Add-on */
+.sts-master-card .sts3d-ctrl { position: absolute; top: 8px; left: 8px; z-index: 10; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: calc(100% - 16px); }
+.sts-master-card .sts3d-btn, .sts-master-card .sts3d-reload, .sts-master-card .sts3d-msg-rl {
+  display: inline-flex; align-items: center; gap: 6px; font-family: inherit; line-height: 1; cursor: pointer; color: #fff;
+}
+.sts-master-card .sts3d-btn {
+  padding: 8px 14px 8px 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.5);
+  background: linear-gradient(135deg,#f97316,#ec4899); font-size: 12.5px; font-weight: 800;
+  box-shadow: 0 4px 14px rgba(236,72,153,.4);
+}
+.sts-master-card .sts3d-btn.on { background: rgba(15,19,24,.9); border-color: #38bdf8; box-shadow: none; padding: 7px 12px 7px 10px; font-size: 12px; }
+.sts-master-card .sts3d-btn[disabled] { opacity: .45; cursor: not-allowed; filter: grayscale(.6); box-shadow: none; }
+.sts-master-card .sts3d-reload {
+  display: none; padding: 7px 11px 7px 9px; border-radius: 999px;
+  background: rgba(15,19,24,.9); border: 1px solid rgba(255,255,255,.3); font-size: 12px; font-weight: 700;
+}
+.sts-master-card .sts3d-ctrl.on .sts3d-reload { display: inline-flex; }
+.sts-master-card .sts3d-stage { position: absolute; inset: 0; z-index: 8; display: none; background: #252a30; border-radius: 10px; overflow: hidden; }
+.sts-master-card .sts3d-stage.show { display: block; }
+.sts-master-card .sts3d-canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }
+.sts-master-card .sts3d-msg {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%);
+  max-width: 84%; text-align: center; padding: 10px 14px; border-radius: 10px;
+  background: rgba(15,19,24,.92); border: 1px solid #303842; color: #cbd5e1; font-size: 12.5px; z-index: 2;
+}
+.sts-master-card .sts3d-msg.hide { display: none; }
+.sts-master-card .sts3d-msg.err { border-color: #c0392b; color: #ff9898; }
+.sts-master-card .sts3d-msg-rl { display: none; margin: 10px auto 0; padding: 7px 12px; border-radius: 999px; border: 1px solid #38bdf8; background: #0284c7; font-size: 12px; font-weight: 700; }
+.sts-master-card .sts3d-msg.err .sts3d-msg-rl { display: inline-flex; }
+.sts-master-card .sts3d-hint {
+  position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%);
+  font-size: 10.5px; color: #cbd5e1; background: rgba(15,19,24,.7);
+  border-radius: 6px; padding: 4px 8px; white-space: nowrap; pointer-events: none; z-index: 1;
+}
+.sts-master-card .sts-slider-wrapper.sts3d-active .sts-nav-btn { z-index: 9; }
+
+/* =========================================================
+   2. MOD BUSSID 3D VIEWER CARD (.mod3d-card)
+   ========================================================= */
+.mod3d-card, .mod3d-card * { box-sizing: border-box; }
+.mod3d-card {
+  max-width: 680px; margin: 14px auto 22px;
+  background: #121212; border: 1px solid #262626;
+  border-radius: 14px; padding: 14px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35); color: #f1f5f9;
+}
+.mod3d-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; flex-wrap: wrap; margin-bottom: 10px;
+}
+.mod3d-title { font-size: 14.5px; font-weight: 800; color: #fff; margin: 0; }
+.mod3d-badge {
+  font-size: 10.5px; font-weight: 700; padding: 3px 8px;
+  border-radius: 999px; background: #1e293b; color: #38bdf8; border: 1px solid #334155;
+}
+.mod3d-stage-wrap {
+  position: relative; width: 100%; aspect-ratio: 16 / 10; min-height: 250px;
+  border-radius: 10px; overflow: hidden; background: #1e242b; border: 1px solid #2a313a;
+}
+.mod3d-poster { width: 100%; height: 100%; object-fit: cover; display: block; margin: 0; border-radius: 0; }
+.mod3d-canvas {
+  display: none; width: 100%; height: 100%; touch-action: none; outline: none;
+  -webkit-user-select: none; user-select: none;
+}
+.mod3d-stage-wrap.is-live .mod3d-canvas { display: block; }
+.mod3d-stage-wrap.is-live .mod3d-poster { display: none; }
+.mod3d-overlay-cta {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 8px;
+  background: rgba(15,23,42,.52); padding: 14px; text-align: center;
+}
+.mod3d-stage-wrap.is-live .mod3d-overlay-cta { display: none; }
+.mod3d-start-btn {
+  padding: 10px 18px; border-radius: 999px; border: 1px solid rgba(255,255,255,.5);
+  background: linear-gradient(135deg,#0284c7,#2563eb); color: #fff;
+  font-size: 13.5px; font-weight: 800; cursor: pointer;
+  box-shadow: 0 6px 18px rgba(37,99,235,.4);
+}
+.mod3d-start-btn:hover { filter: brightness(1.08); }
+.mod3d-overlay-sub { font-size: 11.5px; color: #e2e8f0; max-width: 280px; }
+.mod3d-msg {
+  display: none; position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%);
+  max-width: 86%; padding: 10px 14px; border-radius: 10px;
+  background: rgba(15,23,42,.92); border: 1px solid #334155;
+  color: #cbd5e1; font-size: 12.5px; text-align: center; z-index: 6;
+}
+.mod3d-msg.show { display: block; }
+.mod3d-msg.err { border-color: #dc2626; color: #fca5a5; }
+.mod3d-top-ctrl {
+  display: none; position: absolute; top: 8px; left: 8px; right: 8px;
+  justify-content: space-between; align-items: center; gap: 6px; z-index: 5; pointer-events: none;
+}
+.mod3d-stage-wrap.is-live .mod3d-top-ctrl { display: flex; }
+.mod3d-top-ctrl button {
+  pointer-events: auto; padding: 6px 10px; border-radius: 999px;
+  background: rgba(15,23,42,.85); border: 1px solid rgba(255,255,255,.22);
+  color: #fff; font-size: 11.5px; font-weight: 700; cursor: pointer;
+}
+.mod3d-hint {
+  display: none; position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%);
+  font-size: 10.5px; color: #cbd5e1; background: rgba(15,23,42,.72);
+  border-radius: 6px; padding: 3px 8px; white-space: nowrap; pointer-events: none; z-index: 4;
+}
+.mod3d-stage-wrap.is-live .mod3d-hint { display: block; }
+.mod3d-livery-bar { margin-top: 12px; }
+.mod3d-bar-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 7px; font-size: 12.5px; font-weight: 700; color: #e2e8f0;
+}
+.mod3d-nav-pair { display: inline-flex; gap: 5px; }
+.mod3d-nav-pair button {
+  width: 28px; height: 28px; border-radius: 6px; border: 1px solid #334155;
+  background: #1e293b; color: #fff; font-size: 13px; cursor: pointer; padding: 0;
+}
+.mod3d-strip {
+  display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px;
+  scroll-behavior: smooth; scrollbar-width: thin;
+}
+.mod3d-chip {
+  flex: 0 0 auto; width: 106px; border: 2px solid #262626; border-radius: 8px;
+  background: #1a1a1a; overflow: hidden; cursor: pointer; text-align: left; padding: 0; color: #cbd5e1;
+}
+.mod3d-chip.active { border-color: #38bdf8; color: #fff; }
+.mod3d-chip img { width: 100%; height: 56px; object-fit: cover; display: block; margin: 0; border-radius: 0; }
+.mod3d-chip span {
+  display: block; padding: 4px 6px; font-size: 11px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mod3d-custom-box {
+  margin-top: 12px; padding: 10px 12px; border-radius: 10px;
+  background: #181c22; border: 1px dashed #334155;
+}
+.mod3d-custom-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  cursor: pointer; font-size: 12.5px; font-weight: 700; color: #e2e8f0;
+}
+.mod3d-custom-toggle small { display: block; font-size: 11px; font-weight: 400; color: #94a3b8; }
+.mod3d-switch { position: relative; width: 42px; height: 24px; flex: 0 0 auto; }
+.mod3d-switch input { opacity: 0; width: 0; height: 0; }
+.mod3d-slider-ui { position: absolute; inset: 0; border-radius: 999px; background: #334155; transition: .2s; }
+.mod3d-slider-ui::before {
+  content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px;
+  border-radius: 50%; background: #fff; transition: .2s;
+}
+.mod3d-switch input:checked + .mod3d-slider-ui { background: #0284c7; }
+.mod3d-switch input:checked + .mod3d-slider-ui::before { transform: translateX(18px); }
+.mod3d-custom-body {
+  margin-top: 9px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  opacity: .5; transition: opacity .2s;
+}
+.mod3d-custom-box.is-on .mod3d-custom-body { opacity: 1; }
+.mod3d-file-lbl {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px;
+  border-radius: 7px; background: #1e293b; border: 1px solid #334155;
+  color: #e2e8f0; font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.mod3d-custom-box:not(.is-on) .mod3d-file-lbl { pointer-events: none; }
+.mod3d-custom-note { font-size: 11px; color: #94a3b8; }
+.mod3d-specs {
+  margin-top: 12px; width: 100%; border-collapse: collapse; font-size: 12.5px;
+  background: #171a20; border: 1px solid #262626; border-radius: 8px; overflow: hidden;
+}
+.mod3d-specs th, .mod3d-specs td { padding: 7px 10px; border-bottom: 1px solid #262626; text-align: left; }
+.mod3d-specs th { width: 38%; color: #94a3b8; font-weight: 600; background: #14171c; }
+.mod3d-specs td { color: #f1f5f9; font-weight: 600; }
+.mod3d-specs tr:last-child th, .mod3d-specs tr:last-child td { border-bottom: 0; }
+.mod3d-dl-grid { margin-top: 12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+.mod3d-dl-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 10px 12px; border-radius: 8px; background: #0284c7; color: #fff !important;
+  font-size: 13px; font-weight: 700; text-decoration: none !important; text-align: center;
+}
+.mod3d-dl-btn.alt { background: #059669; }
+.mod3d-dl-btn:hover { filter: brightness(1.1); }
+.mod3d-pass {
+  margin-top: 8px; position: relative; padding: 8px 10px; border-radius: 7px;
+  background: #2a2200; border: 1px dashed #d48806; color: #ffe58f;
+  font-size: 12px; font-weight: 600; text-align: center; cursor: pointer;
+}
+.mod3d-pass .sts-copy-toast {
+  display: none; position: absolute; top: -22px; left: 50%; transform: translateX(-50%);
+  background: #059669; color: #fff; padding: 2px 8px; border-radius: 4px; font-size: 10px; font-weight: 700;
+}
+
+/* =========================================================
+   3. SR MOD VIEWER (.sr-card) & STATIC GALLERY (.mod-gal-wrap)
+   ========================================================= */
+.sr-card, .sr-card * { box-sizing: border-box; }
+.sr-card {
+  max-width: 640px; margin: 14px auto 22px;
+  background: #121212; border: 1px solid #262626;
+  border-radius: 14px; padding: 14px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35); color: #fff;
+}
+.sr-card .sts-slider-wrapper {
+  position: relative; width: 100%; aspect-ratio: 1 / 1;
+  border-radius: 10px; overflow: hidden; background: #181c22; border: 1px solid #222;
+}
+.sr-card .sts-mobile-slider {
+  display: flex; width: 100%; height: 100%; overflow-x: auto;
+  scroll-snap-type: x mandatory; scroll-behavior: smooth;
+}
+.sr-card .sts-mobile-slider img {
+  flex: 0 0 100%; width: 100%; height: 100%; object-fit: contain; scroll-snap-align: start; margin: 0;
+}
+.sr-card .sts-slider-wrapper.sts3d-ready .sts-mobile-slider { display: none; }
+.sr-card .sts3d-ctrl {
+  position: absolute; top: 8px; left: 8px; z-index: 10;
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: calc(100% - 16px);
+}
+.sr-card .sts3d-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 6px 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.28);
+  background: rgba(15,23,42,.88); color: #fff; font-size: 11.5px; font-weight: 700; cursor: pointer;
+}
+.sr-card .sts3d-btn.on { background: #0284c7; border-color: #38bdf8; }
+.sr-card .sts3d-stage { display: none; position: absolute; inset: 0; background: #252a30; z-index: 6; }
+.sr-card .sts3d-stage.show { display: block; }
+.sr-card .sts3d-canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }
+.sr-card .sts3d-msg {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%);
+  max-width: 86%; padding: 10px 14px; border-radius: 10px;
+  background: rgba(15,23,42,.92); border: 1px solid #334155; color: #e2e8f0;
+  font-size: 12.5px; text-align: center; z-index: 8;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+}
+.sr-card .sts3d-msg.hide { display: none; }
+.sr-card .sts3d-msg.err { border-color: #dc2626; color: #fca5a5; }
+.sr-card .sts3d-msg-rl {
+  display: none; padding: 6px 12px; border-radius: 999px;
+  border: 1px solid rgba(255,255,255,.35); background: #0284c7;
+  color: #fff; font-size: 11.5px; font-weight: 700; cursor: pointer;
+}
+.sr-card .sts3d-msg.err .sts3d-msg-rl { display: inline-flex; }
+.sr-card .sts3d-hint {
+  position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%);
+  font-size: 10.5px; color: #cbd5e1; background: rgba(15,23,42,.72);
+  border-radius: 6px; padding: 3px 8px; white-space: nowrap; pointer-events: none; z-index: 7;
+}
+.sr-card .sts-download-box { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 12px; width: 100%; }
+.sr-card .sts-download-btn-group, .sr-card .sts-password-group { display: grid; gap: 6px; width: 100%; }
+.sr-card .grid-cols-1 { grid-template-columns: 1fr; }
+.sr-card .grid-cols-2 { grid-template-columns: repeat(2, 1fr); }
+.sr-card .grid-cols-3 { grid-template-columns: repeat(3, 1fr); }
+.sr-card .sts-btn-main, .sr-card .sts-btn-mod {
+  padding: 9px 8px; color: #fff !important; text-decoration: none !important;
+  border-radius: 6px; font-size: 12px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center; text-align: center;
+}
+.sr-card .sts-btn-main { background: #0284c7 !important; }
+.sr-card .sts-btn-mod { background: #059669 !important; }
+.sr-card .sts-password-badge {
+  position: relative; background: #2a2200; border: 1px dashed #d48806; color: #ffe58f;
+  padding: 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600;
+  cursor: pointer; display: flex; flex-direction: column; align-items: center; text-align: center;
+}
+.sr-card .sts-password-badge .sub-text { font-size: 9.5px; opacity: .7; margin-top: 2px; }
+.sr-card .sts-copy-toast {
+  display: none; position: absolute; top: -22px; left: 50%; transform: translateX(-50%);
+  background: #059669; color: #fff; padding: 2px 8px; border-radius: 4px; font-size: 10px; font-weight: 700;
+}
+.sr-card .sts-image-title { text-align: center; margin-top: 10px; font-weight: 700; font-size: 14px; color: #fff; }
+.sr-card .sts-thumbnail-bar {
+  margin-top: 10px; overflow-x: auto; display: flex; gap: 6px; padding-bottom: 6px; scroll-behavior: smooth;
+}
+.sr-card .sts-thumbnail-bar img {
+  width: 54px; height: 54px; object-fit: cover; border-radius: 6px;
+  cursor: pointer; border: 2px solid transparent; flex: 0 0 auto; margin: 0;
+}
+.sr-card .sts-thumbnail-bar img.active { border-color: #38bdf8; }
+.sr-card .sts-nav-btn {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 10;
+  width: 34px; height: 34px; border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.22); background: rgba(0,0,0,.75);
+  color: #fff; font-size: 15px; font-weight: 700; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.sr-card .sts-nav-btn.left { left: 8px; }
+.sr-card .sts-nav-btn.right { right: 8px; }
+
+.mod-gal-wrap, .mod-gal-wrap * { box-sizing: border-box; }
+.mod-gal-wrap { max-width: 640px; margin: 0 auto; color: #fff; }
+.mod-gal-wrap .sts-slider-wrapper {
+  position: relative; width: 100%; aspect-ratio: 1 / 1;
+  border-radius: 10px; overflow: hidden; background: #181c22; border: 1px solid #222;
+}
+.mod-gal-wrap .sts-mobile-slider {
+  display: flex; width: 100%; height: 100%; overflow-x: auto;
+  scroll-snap-type: x mandatory; scroll-behavior: smooth; scrollbar-width: none;
+}
+.mod-gal-wrap .sts-mobile-slider::-webkit-scrollbar { display: none; }
+.mod-gal-wrap .sts-mobile-slider img {
+  flex: 0 0 100%; width: 100%; height: 100%; object-fit: contain; scroll-snap-align: start; margin: 0;
+}
+.mod-gal-wrap .sts-nav-btn {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  background: rgba(0,0,0,.75); border: 1px solid rgba(255,255,255,.22);
+  width: 34px; height: 34px; border-radius: 50%; font-size: 15px; font-weight: bold;
+  color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; z-index: 5;
+}
+.mod-gal-wrap .sts-nav-btn.left { left: 8px; }
+.mod-gal-wrap .sts-nav-btn.right { right: 8px; }
+.mod-gal-wrap .sts-thumbnail-bar {
+  margin-top: 10px; overflow-x: auto; display: flex; gap: 6px; padding-bottom: 4px; scroll-behavior: smooth;
+}
+.mod-gal-wrap .sts-thumbnail-bar img {
+  width: 54px; height: 54px; object-fit: cover; border-radius: 6px;
+  cursor: pointer; border: 2px solid transparent; flex: 0 0 auto; margin: 0;
+}
+.mod-gal-wrap .sts-thumbnail-bar img.active { border-color: #38bdf8; }
+
+@media (max-width: 640px) {
+  .sts-master-card, .mod3d-card, .sr-card {
+    padding: 10px; margin: 12px 0 16px; border-radius: 10px;
+  }
+}
