@@ -1254,15 +1254,16 @@
         '<div class="sts3d-msg hide" data-el="msg"><span data-el="msgTxt"></span><button type="button" class="sts3d-msg-rl" data-el="msgRl">Reload 3D</button></div>' +
       '</div>' +
       '<div class="sts-download-box" data-el="dlBox"></div>' +
-      '<div class="sts-image-title" data-el="title"></div>' +
+      '<div class="sts-image-title" data-el="modTitle"></div>' +
       '<div class="sts-thumbnail-bar" data-el="thumbs"></div>' +
+      '<div class="sts-image-title" data-el="livTitle"></div>' +
       '<div class="sts-download-box" data-el="livDlBox"></div>';
 
     var q = function (k) { return mount.querySelector('[data-el="' + k + '"]'); };
     var preview = q("preview"), img2d = q("img2d"), modeBtn = q("modeBtn");
     var modPrev = q("modPrev"), modNext = q("modNext");
     var stage = q("stage"), canvas = q("canvas"), msgEl = q("msg"), msgTxt = q("msgTxt"), msgRl = q("msgRl");
-    var dlBox = q("dlBox"), livDlBox = q("livDlBox"), titleEl = q("title"), thumbsEl = q("thumbs");
+    var dlBox = q("dlBox"), livDlBox = q("livDlBox"), modTitleEl = q("modTitle"), livTitleEl = q("livTitle"), thumbsEl = q("thumbs");
 
     function curMod() { return mods[modIdx]; }
     function curLivs() { var m = curMod(); return Array.isArray(m.liveries) ? m.liveries : []; }
@@ -1305,15 +1306,6 @@
         });
         livDlBox.appendChild(grp);
       }
-      var pass = (lv && lv.password) || m.password || "";
-      if (pass) {
-        var pGrp = document.createElement("div"); pGrp.className = "sts-password-group grid-cols-1";
-        var bd = document.createElement("div"); bd.className = "sts-password-badge";
-        bd.innerHTML = '<span class="sts-copy-toast">Tersalin!</span><span>Password: <strong>' + escHtml(pass) + '</strong></span><span class="sub-text">Ketuk untuk menyalin</span>';
-        bd.addEventListener("click", function () { copyText(String(pass), function () { flashCopyToast(bd); }); });
-        pGrp.appendChild(bd);
-        livDlBox.appendChild(pGrp);
-      }
     }
 
     function renderThumbs() {
@@ -1336,31 +1328,70 @@
       });
     }
 
+    function syncSize(bytes) {
+      if (!bytes || isNaN(bytes)) return;
+      var txt = bytes >= 1048576
+        ? (bytes / 1048576).toFixed(1).replace(/\.0$/, "") + " MB"
+        : (bytes >= 1024 ? Math.round(bytes / 1024) + " KB" : bytes + " B");
+      document.querySelectorAll('[data-sync="size"]').forEach(function (el) { el.textContent = txt; });
+    }
+
+    function syncLiveryCount() {
+      var mMatch = (livTitleEl.textContent || "").match(/^\(\d+\/(\d+)\)/);
+      var totalLiv = mMatch ? parseInt(mMatch[1], 10) : curLivs().length;
+      var livRow = document.querySelector('[data-sync-row="livery"]');
+      var livSent = document.querySelector('[data-sync="liverySentence"]');
+      if (totalLiv > 0) {
+        if (livRow) livRow.style.display = "";
+        if (livSent) livSent.style.display = "";
+        document.querySelectorAll('[data-sync="liveryCount"]').forEach(function (el) {
+          el.textContent = el.tagName === "TD" ? totalLiv + " Livery" : String(totalLiv);
+        });
+      } else {
+        if (livRow) livRow.style.display = "none";
+        if (livSent) livSent.style.display = "none";
+      }
+    }
+
+    function syncAuthor() {
+      var authorCell = document.querySelector('[data-field="author"]');
+      if (!authorCell) return;
+      var val = (authorCell.textContent || "").trim();
+      var isEmpty = !val || val === "-" || val.toLowerCase() === "tidak diketahui";
+      document.querySelectorAll('[data-sync="author"]').forEach(function (el) {
+        el.textContent = isEmpty ? "seseorang yang tidak diketahui" : val;
+      });
+    }
+
     var stageReady = false;
     function updateUI() {
       var m = curMod(), livs = curLivs(), lv = livs[livIdx];
       var showStageNow = mode3d && (stageReady || !livs.length);
       preview.classList.toggle("sts3d-ready", showStageNow);
       stage.classList.toggle("show", showStageNow);
+      modTitleEl.textContent = (mods.length > 1 ? "(" + (modIdx + 1) + "/" + mods.length + ") " : "") + (m.name || "");
       if (!livs.length) {
         modeBtn.style.display = "none";
-        titleEl.textContent = (mods.length > 1 ? "(" + (modIdx + 1) + "/" + mods.length + ") " : "") + (m.name || "");
+        livTitleEl.textContent = "";
+        livTitleEl.style.display = "none";
       } else {
         modeBtn.style.display = "inline-flex";
         modeBtn.classList.toggle("on", mode3d);
         modeBtn.textContent = mode3d ? "2D Livery View" : "3D View";
         img2d.src = resizeBloggerImg(lv.img, "s1024");
         img2d.alt = lv.name || "Livery";
-        titleEl.textContent = "(" + (livIdx + 1) + "/" + livs.length + ") " + (lv.name || "");
+        livTitleEl.style.display = "";
+        livTitleEl.textContent = "(" + (livIdx + 1) + "/" + livs.length + ") " + (lv.name || "");
         thumbsEl.querySelectorAll("img").forEach(function (im, i) {
           im.classList.toggle("active", i === livIdx);
           if (i === livIdx) thumbsEl.scrollTo({ left: im.offsetLeft - thumbsEl.clientWidth / 2 + im.clientWidth / 2, behavior: "smooth" });
         });
       }
+      syncLiveryCount();
       renderDl();
     }
 
-    var T = null, initP = null, renderer, scene, camera, controls, sun, curM = null, loadedUrl = "", isBussid = true, livTex = null, runId = 0;
+    var T = null, initP = null, renderer, scene, camera, controls, sun, curM = null, loadedUrl = "", isBussid = true, livTex = null, runId = 0, sizeByUrl = {};
     function ensureRenderer() {
       if (initP) return initP;
       initP = loadThreeModules().then(function (m) {
@@ -1404,9 +1435,14 @@
       showMsg("Memuat preview 3D...");
       ensureRenderer().then(function () {
         if (id !== runId) return;
-        if (curM && loadedUrl === m.modelUrl && !force) return;
+        if (curM && loadedUrl === m.modelUrl && !force) {
+          if (sizeByUrl[m.modelUrl]) syncSize(sizeByUrl[m.modelUrl]);
+          return;
+        }
         return fetchBuf(m.modelUrl, { cache: force ? "no-store" : "default" }).then(function (buf) {
           if (id !== runId) return;
+          sizeByUrl[m.modelUrl] = buf.byteLength;
+          syncSize(buf.byteLength);
           var u = new Uint8Array(buf, 0, Math.min(4, buf.byteLength));
           var isGlb = String.fromCharCode(u[0], u[1], u[2], u[3]) === "glTF";
           isBussid = !isGlb;
@@ -1467,6 +1503,7 @@
 
     renderThumbs();
     updateUI();
+    syncAuthor();
 
     // Tunda auto-load 3D sampai elemen terlihat di layar + browser idle (agar LCP tidak terganggu)
     if (mode3d) {
