@@ -489,6 +489,33 @@
     return root;
   }
 
+  function saveOrigMatState(m) {
+    if (!m || m._origState) return;
+    m._origState = {
+      map: m.map,
+      color: m.color ? m.color.clone() : null,
+      opacity: m.opacity,
+      transparent: m.transparent,
+      depthWrite: m.depthWrite
+    };
+  }
+
+  function restoreDefaultLivery(root) {
+    if (!root) return;
+    root.traverse(function (o) {
+      if (!o.isMesh) return;
+      (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) {
+        if (!m || !m._origState) return;
+        m.map = m._origState.map;
+        if (m.color && m._origState.color) m.color.copy(m._origState.color);
+        m.opacity = m._origState.opacity;
+        m.transparent = m._origState.transparent;
+        m.depthWrite = m._origState.depthWrite;
+        m.needsUpdate = true;
+      });
+    });
+  }
+
   function applyLiveryToModel(THREE, root, tex, flipY) {
     tex.flipY = !!flipY;
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -516,6 +543,7 @@
         if (!m) return;
         if (byData) {
           if (!m._isLivery) return;
+          saveOrigMatState(m);
           m.map = m._isGlass ? withTint(m._tint) : tex;
           if (m.color) m.color.set(0xffffff);
           if (m._isGlass) m.opacity = 1;
@@ -524,8 +552,10 @@
         }
         var mn = m.name || "", n = (o.name || "") + " " + mn;
         if (/^glass[_\s-]?livery/i.test(mn)) {
+          saveOrigMatState(m);
           m.map = tex; m.transparent = true; m.depthWrite = false; m.needsUpdate = true;
         } else if (/^body[_\s-]?livery/i.test(mn) || (/body|bodi|livery|paint|exterior|caros|carpaint|chassis/i.test(n) && !/glass|kaca|window|lamp|light|ban|tyre|tire|wheel|rim|chrome|rain/i.test(n))) {
+          saveOrigMatState(m);
           m.map = tex; if (m.color) m.color.set(0xffffff); m.needsUpdate = true;
         }
       });
@@ -1239,6 +1269,28 @@
     var modIdx = 0;
     var livIdx = 0;
     var mode3d = data.default3d !== false;
+    var useLivery = false;
+    var hideModeBtn = false;
+    var customLiv = null;
+    var customFileUrl = "";
+    var lastCustomSrc = "";
+
+    if (!document.getElementById("srLivExtraCss")) {
+      var st = document.createElement("style");
+      st.id = "srLivExtraCss";
+      st.textContent =
+        ".sr-card .sr-liv-opts{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%;margin-top:8px;}" +
+        ".sr-card .sr-chk-btn{display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 8px;border-radius:6px;background:#1e293b;border:1px solid #334155;color:#e2e8f0;font-size:12px;font-weight:600;cursor:pointer;user-select:none;}" +
+        ".sr-card .sr-chk-btn input{margin:0;width:14px;height:14px;accent-color:#0284c7;cursor:pointer;}" +
+        ".sr-card .sr-try-bar{display:grid;grid-template-columns:1fr 1fr 1fr;width:100%;margin-top:8px;border-radius:6px;overflow:hidden;border:1px solid #8b5cf6;background:#1e1b4b;}" +
+        ".sr-card .sr-try-url{width:100%;height:36px;padding:0 8px;background:#1e1b4b;color:#fff;border:0;border-right:1px solid rgba(255,255,255,.2);font-size:11.5px;min-width:0;outline:none;}" +
+        ".sr-card .sr-try-url::placeholder{color:#c4b5fd;opacity:.85;}" +
+        ".sr-card .sr-try-file{height:36px;padding:0 8px;background:#2e1065;color:#ede9fe;border-right:1px solid rgba(255,255,255,.2);font-size:11.5px;font-weight:600;display:flex;align-items:center;justify-content:center;cursor:pointer;min-width:0;}" +
+        ".sr-card .sr-try-file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}" +
+        ".sr-card .sr-try-go{height:36px;padding:0 8px;background:#7c3aed;color:#fff;border:0;font-size:12px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;text-align:center;}" +
+        ".sr-card .sr-try-go:hover{background:#6d28d9;}";
+      document.head.appendChild(st);
+    }
 
     mount.className = "sr-card";
     mount.innerHTML =
@@ -1257,13 +1309,24 @@
       '<div class="sts-image-title" data-el="modTitle"></div>' +
       '<div class="sts-thumbnail-bar" data-el="thumbs"></div>' +
       '<div class="sts-image-title" data-el="livTitle"></div>' +
-      '<div class="sts-download-box" data-el="livDlBox"></div>';
+      '<div class="sts-download-box" data-el="livDlBox"></div>' +
+      '<div class="sr-liv-opts" data-el="livOpts" style="display:none;">' +
+        '<label class="sr-chk-btn"><input type="checkbox" data-el="chkUseLiv" /><span>Pakai Livery</span></label>' +
+        '<label class="sr-chk-btn"><input type="checkbox" data-el="chkHideBtn" /><span>Hide Button</span></label>' +
+      '</div>' +
+      '<div class="sr-try-bar" data-el="tryBar">' +
+        '<input type="url" class="sr-try-url" data-el="tryUrl" placeholder="URL PNG/JPEG..." />' +
+        '<label class="sr-try-file"><input type="file" data-el="tryFile" accept="image/png,image/jpeg,.png,.jpg,.jpeg" style="display:none;" /><span data-el="tryFileTxt">Upload PNG/JPG</span></label>' +
+        '<button type="button" class="sr-try-go" data-el="tryGo">Coba Livery</button>' +
+      '</div>';
 
     var q = function (k) { return mount.querySelector('[data-el="' + k + '"]'); };
     var preview = q("preview"), img2d = q("img2d"), modeBtn = q("modeBtn");
     var modPrev = q("modPrev"), modNext = q("modNext");
     var stage = q("stage"), canvas = q("canvas"), msgEl = q("msg"), msgTxt = q("msgTxt"), msgRl = q("msgRl");
     var dlBox = q("dlBox"), livDlBox = q("livDlBox"), modTitleEl = q("modTitle"), livTitleEl = q("livTitle"), thumbsEl = q("thumbs");
+    var livOptsEl = q("livOpts"), chkUseLiv = q("chkUseLiv"), chkHideBtn = q("chkHideBtn");
+    var tryUrlIn = q("tryUrl"), tryFileIn = q("tryFile"), tryFileTxt = q("tryFileTxt"), tryGoBtn = q("tryGo");
 
     function curMod() { return mods[modIdx]; }
     function curLivs() { var m = curMod(); return Array.isArray(m.liveries) ? m.liveries : []; }
@@ -1321,6 +1384,9 @@
         if (i === livIdx) th.classList.add("active");
         th.addEventListener("click", function () {
           livIdx = i;
+          customLiv = null;
+          useLivery = true;
+          if (chkUseLiv) chkUseLiv.checked = true;
           updateUI();
           if (mode3d) show3d();
         });
@@ -1374,14 +1440,16 @@
         modeBtn.style.display = "none";
         livTitleEl.textContent = "";
         livTitleEl.style.display = "none";
+        if (livOptsEl) livOptsEl.style.display = "none";
       } else {
-        modeBtn.style.display = "inline-flex";
+        modeBtn.style.display = hideModeBtn ? "none" : "inline-flex";
         modeBtn.classList.toggle("on", mode3d);
         modeBtn.textContent = mode3d ? "2D Livery View" : "3D View";
         img2d.src = resizeBloggerImg(lv.img, "s1024");
         img2d.alt = lv.name || "Livery";
         livTitleEl.style.display = "";
         livTitleEl.textContent = "(" + (livIdx + 1) + "/" + livs.length + ") " + (lv.name || "");
+        if (livOptsEl) livOptsEl.style.display = "grid";
         thumbsEl.querySelectorAll("img").forEach(function (im, i) {
           im.classList.toggle("active", i === livIdx);
           if (i === livIdx) thumbsEl.scrollTo({ left: im.offsetLeft - thumbsEl.clientWidth / 2 + im.clientWidth / 2, behavior: "smooth" });
@@ -1457,7 +1525,15 @@
         });
       }).then(function () {
         if (id !== runId) return;
-        if (lv && lv.img) {
+        if (customLiv && customLiv.url) {
+          return fetchImageTexture(T.THREE, customLiv.url, !!customLiv.isBlob).then(function (tex) {
+            if (id !== runId) return;
+            applyLiveryToModel(T.THREE, curM, tex, isBussid);
+            if (livTex && livTex !== tex) livTex.dispose();
+            livTex = tex;
+          });
+        }
+        if (useLivery && lv && lv.img) {
           return fetchImageTexture(T.THREE, lv.img, false).then(function (tex) {
             if (id !== runId) return;
             applyLiveryToModel(T.THREE, curM, tex, isBussid);
@@ -1465,6 +1541,7 @@
             livTex = tex;
           });
         }
+        restoreDefaultLivery(curM);
       }).then(function () {
         if (id !== runId) return;
         stageReady = true;
@@ -1483,6 +1560,9 @@
       if (mods.length <= 1) return;
       modIdx = (modIdx + delta + mods.length) % mods.length;
       livIdx = 0;
+      useLivery = false;
+      customLiv = null;
+      if (chkUseLiv) chkUseLiv.checked = false;
       stageReady = false;
       mode3d = true;
       renderThumbs();
@@ -1491,6 +1571,75 @@
     }
     if (modPrev) modPrev.addEventListener("click", function () { switchMod(-1); });
     if (modNext) modNext.addEventListener("click", function () { switchMod(1); });
+
+    if (chkUseLiv) {
+      chkUseLiv.addEventListener("change", function () {
+        useLivery = chkUseLiv.checked;
+        customLiv = null;
+        if (!mode3d) {
+          mode3d = true;
+          updateUI();
+        }
+        if (curM && loadedUrl === curMod().modelUrl && !useLivery) {
+          restoreDefaultLivery(curM);
+          hideMsg();
+        } else {
+          show3d();
+        }
+      });
+    }
+    if (chkHideBtn) {
+      chkHideBtn.addEventListener("change", function () {
+        hideModeBtn = chkHideBtn.checked;
+        updateUI();
+      });
+    }
+    if (tryUrlIn) {
+      tryUrlIn.addEventListener("input", function () {
+        if ((tryUrlIn.value || "").trim()) lastCustomSrc = "url";
+      });
+    }
+    if (tryFileIn) {
+      tryFileIn.addEventListener("change", function () {
+        var f = tryFileIn.files && tryFileIn.files[0];
+        if (!f) return;
+        var okType = f.type === "image/png" || f.type === "image/jpeg" || /\.(png|jpe?g)$/i.test(f.name || "");
+        if (!okType) {
+          showMsg("Format file harus PNG atau JPEG.", true);
+          tryFileIn.value = "";
+          return;
+        }
+        if (customFileUrl) URL.revokeObjectURL(customFileUrl);
+        customFileUrl = URL.createObjectURL(f);
+        lastCustomSrc = "file";
+        if (tryFileTxt) tryFileTxt.textContent = f.name;
+        hideMsg();
+      });
+    }
+    if (tryGoBtn) {
+      tryGoBtn.addEventListener("click", function () {
+        var urlVal = tryUrlIn ? (tryUrlIn.value || "").trim() : "";
+        var chosen = null;
+        if (lastCustomSrc === "file" && customFileUrl) {
+          chosen = { url: customFileUrl, isBlob: true };
+        } else if (urlVal) {
+          if (!/^https?:\/\//i.test(urlVal)) {
+            showMsg("URL livery harus diawali http:// atau https://", true);
+            return;
+          }
+          chosen = { url: urlVal, isBlob: false };
+        } else if (customFileUrl) {
+          chosen = { url: customFileUrl, isBlob: true };
+        } else {
+          showMsg("Masukkan URL atau upload file PNG/JPEG terlebih dahulu.", true);
+          return;
+        }
+        customLiv = chosen;
+        mode3d = true;
+        updateUI();
+        show3d();
+      });
+    }
 
     modeBtn.addEventListener("click", function () {
       if (!curLivs().length) return;
