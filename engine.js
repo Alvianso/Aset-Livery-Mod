@@ -9,11 +9,30 @@
   if (window.__SIMHUB_ENGINE_LOADED__) return;
   window.__SIMHUB_ENGINE_LOADED__ = true;
 
+  var THREE_BASE = "https://esm.sh/three@0.169.0";
+
   // --- SHARED UTILITIES ---
   function escHtml(s) {
     return String(s || "").replace(/[&<>"']/g, function (c) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
+  }
+
+  function clamp255(v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
+
+  function formatBytes(b) {
+    if (!b || isNaN(b)) return "0 B";
+    return b >= 1048576
+      ? (b / 1048576).toFixed(1).replace(/\.0$/, "") + " MB"
+      : (b >= 1024 ? Math.round(b / 1024) + " KB" : b + " B");
+  }
+
+  function formatProgressMsg(prefix, loaded, total) {
+    if (total > 0) {
+      var pct = Math.min(100, Math.round((loaded / total) * 100));
+      return prefix + " " + pct + "% (" + formatBytes(loaded) + " / " + formatBytes(total) + ")";
+    }
+    return loaded > 0 ? (prefix + " " + formatBytes(loaded)) : prefix;
   }
 
   function resizeBloggerImg(u, token) {
@@ -46,12 +65,43 @@
     }
   }
 
-  function fetchBuf(u, opt) {
+  function fetchBuf(u, opt, onProgress) {
     var o = { mode: "cors", credentials: "omit" };
     if (opt) for (var k in opt) o[k] = opt[k];
     return fetch(u, o).then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.arrayBuffer();
+      if (typeof onProgress !== "function" || !r.body || !r.body.getReader) {
+        return r.arrayBuffer();
+      }
+      var total = parseInt(r.headers.get("content-length"), 10) || 0;
+      var reader = r.body.getReader();
+      var chunks = [];
+      var loaded = 0;
+      var lastTick = 0;
+      onProgress(0, total);
+      function pump() {
+        return reader.read().then(function (res) {
+          if (res.done) {
+            onProgress(loaded, total || loaded);
+            var out = new Uint8Array(loaded);
+            var off = 0;
+            for (var i = 0; i < chunks.length; i++) {
+              out.set(chunks[i], off);
+              off += chunks[i].byteLength;
+            }
+            return out.buffer;
+          }
+          chunks.push(res.value);
+          loaded += res.value.byteLength;
+          var now = Date.now();
+          if (now - lastTick >= 60) {
+            lastTick = now;
+            onProgress(loaded, total);
+          }
+          return pump();
+        });
+      }
+      return pump();
     });
   }
 
@@ -78,16 +128,15 @@
       });
   }
 
-  // Shared lazy Three.js module cache (diunduh 1x saja per halaman)
+  // Lazy Three.js core modules
   var threeLibPromise = null;
   function loadThreeModules() {
     if (threeLibPromise) return threeLibPromise;
-    var base = "https://esm.sh/three@0.160.0";
     threeLibPromise = Promise.all([
-      import(base),
-      import(base + "/examples/jsm/controls/OrbitControls.js"),
-      import(base + "/examples/jsm/loaders/GLTFLoader.js"),
-      import(base + "/examples/jsm/environments/RoomEnvironment.js")
+      import(THREE_BASE),
+      import(THREE_BASE + "/examples/jsm/controls/OrbitControls.js"),
+      import(THREE_BASE + "/examples/jsm/loaders/GLTFLoader.js"),
+      import(THREE_BASE + "/examples/jsm/environments/RoomEnvironment.js")
     ]).then(function (m) {
       return {
         THREE: m[0],
@@ -102,7 +151,165 @@
     return threeLibPromise;
   }
 
-  // --- SHARED MS-NRBF (.bussidmod) + ETC1 DECODER (1x saja, dipakai bersama) ---
+  // Lazy Panorama & 11-Stage PBR modules (hanya diunduh saat klik Aktifkan Panorama)
+  var threePanoPromise = null;
+  function loadThreePanoModules() {
+    if (threePanoPromise) return threePanoPromise;
+    threePanoPromise = Promise.all([
+      loadThreeModules(),
+      import(THREE_BASE + "/examples/jsm/loaders/RGBELoader.js"),
+      import(THREE_BASE + "/examples/jsm/objects/GroundedSkybox.js"),
+      import(THREE_BASE + "/examples/jsm/objects/Reflector.js"),
+      import(THREE_BASE + "/examples/jsm/postprocessing/EffectComposer.js"),
+      import(THREE_BASE + "/examples/jsm/postprocessing/RenderPass.js"),
+      import(THREE_BASE + "/examples/jsm/postprocessing/UnrealBloomPass.js"),
+      import(THREE_BASE + "/examples/jsm/postprocessing/OutputPass.js")
+    ]).then(function (m) {
+      return {
+        THREE: m[0].THREE,
+        RGBELoader: m[1].RGBELoader,
+        GroundedSkybox: m[2].GroundedSkybox,
+        Reflector: m[3].Reflector,
+        EffectComposer: m[4].EffectComposer,
+        RenderPass: m[5].RenderPass,
+        UnrealBloomPass: m[6].UnrealBloomPass,
+        OutputPass: m[7].OutputPass
+      };
+    }).catch(function (e) {
+      threePanoPromise = null;
+      throw e;
+    });
+    return threePanoPromise;
+  }
+
+  // --- SHARED GEOMETRY & BOUNDS HELPERS (Fix lampu keluar area / underground stowed parts) ---
+  function sanitizeGeometry(g) {
+    if (!g || !g.attributes) return g;
+    var pos = g.attributes.position;
+    if (pos) {
+      var pa = pos.array;
+      for (var i = 0; i < pa.length; i++) if (!Number.isFinite(pa[i])) pa[i] = 0;
+    }
+    ["uv", "uv1"].forEach(function (uvName) {
+      var uv = g.attributes[uvName];
+      if (uv) {
+        var ua = uv.array;
+        for (var j = 0; j < ua.length; j++) if (!Number.isFinite(ua[j])) ua[j] = 0;
+      }
+    });
+    var nrm = g.attributes.normal;
+    if (!nrm) {
+      g.computeVertexNormals();
+      nrm = g.attributes.normal;
+    }
+    if (nrm) {
+      var na = nrm.array, hasBad = false;
+      for (var k = 0; k < na.length; k += 3) {
+        var l2 = na[k] * na[k] + na[k + 1] * na[k + 1] + na[k + 2] * na[k + 2];
+        if (!(l2 > 1e-10) || !Number.isFinite(l2)) { hasBad = true; break; }
+      }
+      if (hasBad) {
+        var orig = new Float32Array(na);
+        g.computeVertexNormals();
+        var comp = g.attributes.normal.array;
+        for (var m = 0; m < orig.length; m += 3) {
+          var nx = orig[m], ny = orig[m + 1], nz = orig[m + 2];
+          var len2 = nx * nx + ny * ny + nz * nz;
+          if (!(len2 > 1e-10) || !Number.isFinite(len2)) {
+            nx = comp[m]; ny = comp[m + 1]; nz = comp[m + 2];
+            len2 = nx * nx + ny * ny + nz * nz;
+          }
+          if (len2 > 1e-10 && Number.isFinite(len2)) {
+            var inv = 1 / Math.sqrt(len2);
+            comp[m] = nx * inv; comp[m + 1] = ny * inv; comp[m + 2] = nz * inv;
+          } else {
+            comp[m] = 0; comp[m + 1] = 1; comp[m + 2] = 0;
+          }
+        }
+        g.attributes.normal.needsUpdate = true;
+      }
+    }
+    return g;
+  }
+
+  function isMeshShown(o) {
+    for (var cur = o; cur; cur = cur.parent) if (!cur.visible) return false;
+    if (o.isMesh && o.material) {
+      var mats = Array.isArray(o.material) ? o.material : [o.material];
+      if (mats.length && mats.every(function (m) { return m && m.visible === false; })) return false;
+    }
+    return true;
+  }
+
+  function computeVisibleBox(THREE, root) {
+    var box = new THREE.Box3(), b = new THREE.Box3();
+    root.updateMatrixWorld(true);
+    root.traverse(function (o) {
+      if (o.isMesh && isMeshShown(o)) {
+        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+        if (o.geometry.boundingBox && !o.geometry.boundingBox.isEmpty()) {
+          b.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+          box.union(b);
+        }
+      }
+    });
+    return box;
+  }
+
+  function getWheelBottomY(THREE, root) {
+    var minY = Infinity, count = 0, b = new THREE.Box3();
+    root.updateMatrixWorld(true);
+    root.traverse(function (o) {
+      if (o.isMesh && isMeshShown(o) && o.userData && o.userData.isWheel) {
+        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+        if (o.geometry.boundingBox && !o.geometry.boundingBox.isEmpty()) {
+          b.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+          if (b.min.y < minY) minY = b.min.y;
+          count++;
+        }
+      }
+    });
+    return count >= 2 ? minY : null;
+  }
+
+  // Sembunyikan part CustomAnimation / lampu malam (misal LAMP JB5 MALAM) yang diparkir di bawah ban
+  function cleanAndAlignModel(THREE, root) {
+    root.position.set(0, 0, 0);
+    root.updateMatrixWorld(true);
+    var wMinPre = getWheelBottomY(THREE, root);
+    if (wMinPre !== null) {
+      var tmpB = new THREE.Box3();
+      root.traverse(function (o) {
+        if (o.isMesh && isMeshShown(o) && !(o.userData && o.userData.isWheel)) {
+          if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+          if (o.geometry.boundingBox && !o.geometry.boundingBox.isEmpty()) {
+            tmpB.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+            if (tmpB.max.y < wMinPre - 0.05) {
+              (o.parent && o.parent !== root ? o.parent : o).visible = false;
+            }
+          }
+        }
+      });
+    }
+    var box = computeVisibleBox(THREE, root);
+    if (box.isEmpty()) box = new THREE.Box3().setFromObject(root);
+    var sz = box.getSize(new THREE.Vector3());
+    var ct = box.getCenter(new THREE.Vector3());
+    var wMin = getWheelBottomY(THREE, root);
+    var floorY = (wMin !== null && Math.abs(wMin - box.min.y) < sz.y * 0.35) ? wMin : box.min.y;
+    root.position.set(-ct.x, -floorY, -ct.z);
+    root.updateMatrixWorld(true);
+    var finalBox = computeVisibleBox(THREE, root);
+    if (finalBox.isEmpty()) finalBox = new THREE.Box3().setFromObject(root);
+    return {
+      box: finalBox,
+      size: finalBox.getSize(new THREE.Vector3()),
+      center: finalBox.getCenter(new THREE.Vector3()),
+      baseY: -floorY
+    };
+  }
+
+  // --- SHARED MS-NRBF (.bussidmod) + KTX/ETC1 DECODER ---
   var NRBF_MAGIC = [0, 1, 0, 0, 0, 255, 255, 255, 255, 1, 0, 0, 0];
   function findMagic(u, from) {
     for (var i = from; i <= u.length - 13; i++) {
@@ -239,7 +446,6 @@
     [2, 8, -2, -8], [5, 17, -5, -17], [9, 29, -9, -29], [13, 42, -13, -42],
     [18, 60, -18, -60], [24, 80, -24, -80], [33, 106, -33, -106], [47, 183, -47, -183]
   ];
-  function clamp255(v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
   function parseKtxHeader(bytes) {
     if (!bytes || bytes.length < 64) return null;
     if (bytes[0] !== 0xAB || bytes[1] !== 0x4B || bytes[2] !== 0x54 || bytes[3] !== 0x58) return null;
@@ -248,9 +454,24 @@
     var glInternal = dv.getUint32(28, le);
     var w = dv.getUint32(36, le), h = dv.getUint32(40, le);
     var kvBytes = dv.getUint32(60, le);
+    var topDown = false;
+    if (kvBytes > 0) {
+      try {
+        var kvStr = new TextDecoder().decode(bytes.subarray(64, 64 + kvBytes));
+        if (/KTXorientation[\s\S]*?T=d/i.test(kvStr)) topDown = true;
+      } catch (e) {}
+    }
     var pos = 64 + kvBytes;
     var imgSize = dv.getUint32(pos, le); pos += 4;
-    return { glInternal: glInternal, w: w, h: h, data: bytes.subarray(pos, pos + imgSize) };
+    return { glInternal: glInternal, w: w, h: h, topDown: topDown, data: bytes.subarray(pos, pos + imgSize) };
+  }
+  function flipRgbaRows(w, h, rgba) {
+    var rb = w * 4, tmp = new Uint8Array(rb);
+    for (var y = 0, y2 = h - 1; y < y2; y++, y2--) {
+      tmp.set(rgba.subarray(y * rb, y * rb + rb));
+      rgba.copyWithin(y * rb, y2 * rb, y2 * rb + rb);
+      rgba.set(tmp, y2 * rb);
+    }
   }
   function decodeEtc1Block(src, off, dst, w, h, bx, by) {
     var b0 = src[off], b1 = src[off + 1], b2 = src[off + 2], b3 = src[off + 3];
@@ -285,15 +506,28 @@
       }
     }
   }
-  function decodeEtc1ToRgba(ktx) {
-    var w = ktx.w, h = ktx.h, bw = (w + 3) >> 2, bh = (h + 3) >> 2;
-    var rgba = new Uint8Array(w * h * 4), off = 0;
-    for (var by = 0; by < bh; by++) {
-      for (var bx = 0; bx < bw; bx++) {
-        decodeEtc1Block(ktx.data, off, rgba, w, h, bx * 4, by * 4);
-        off += 8;
+  function decodeKtxToRgba(ktx) {
+    var w = ktx.w, h = ktx.h, rgba;
+    if (ktx.glInternal === 0x8d64 || ktx.glInternal === 0x9274) {
+      var bw = (w + 3) >> 2, bh = (h + 3) >> 2, off = 0;
+      rgba = new Uint8Array(w * h * 4);
+      for (var by = 0; by < bh; by++) {
+        for (var bx = 0; bx < bw; bx++) {
+          decodeEtc1Block(ktx.data, off, rgba, w, h, bx * 4, by * 4);
+          off += 8;
+        }
       }
+    } else if (ktx.glInternal === 0x1908) {
+      rgba = ktx.data.slice(0, w * h * 4);
+    } else if (ktx.glInternal === 0x1907) {
+      rgba = new Uint8Array(w * h * 4);
+      for (var i = 0, s = 0; i < w * h; i++, s += 3) {
+        rgba[i * 4] = ktx.data[s]; rgba[i * 4 + 1] = ktx.data[s + 1]; rgba[i * 4 + 2] = ktx.data[s + 2]; rgba[i * 4 + 3] = 255;
+      }
+    } else {
+      return null;
     }
+    if (ktx.topDown) flipRgbaRows(w, h, rgba);
     return { w: w, h: h, rgba: rgba };
   }
 
@@ -324,12 +558,13 @@
       try {
         var bytes = texData.bytes instanceof Uint8Array ? texData.bytes : new Uint8Array(texData.bytes);
         var ktx = parseKtxHeader(bytes);
-        if (ktx && ktx.glInternal === 0x8d64) {
-          var dec = decodeEtc1ToRgba(ktx);
+        if (ktx) {
+          var dec = decodeKtxToRgba(ktx);
+          if (!dec) return null;
           if (alphaData && alphaData.bytes && alphaData.bytes.length) {
             var aktx = parseKtxHeader(alphaData.bytes instanceof Uint8Array ? alphaData.bytes : new Uint8Array(alphaData.bytes));
-            if (aktx && aktx.glInternal === 0x8d64 && aktx.w === dec.w && aktx.h === dec.h) {
-              var adec = decodeEtc1ToRgba(aktx);
+            var adec = aktx ? decodeKtxToRgba(aktx) : null;
+            if (adec && adec.w === dec.w && adec.h === dec.h) {
               for (var i = 0; i < dec.rgba.length; i += 4) dec.rgba[i + 3] = adec.rgba[i];
             }
           }
@@ -355,7 +590,7 @@
     var makeGlassTex = function (texData, c) {
       var cv = document.createElement("canvas"); cv.width = cv.height = 1;
       var ctx = cv.getContext("2d");
-      var tint = "rgba(" + Math.round(c.x * 255) + "," + Math.round(c.y * 255) + "," + Math.round(c.z * 255) + "," + Math.min(c.w, 0.35) + ")";
+      var tint = "rgba(" + Math.round(c.x * 255) + "," + Math.round(c.y * 255) + "," + Math.round(c.z * 255) + "," + Math.min(Math.max(c.w, 0.24), 0.42) + ")";
       ctx.fillStyle = tint; ctx.fillRect(0, 0, 1, 1);
       var tex = new THREE.CanvasTexture(cv);
       tex.colorSpace = THREE.SRGBColorSpace;
@@ -378,6 +613,12 @@
       var type = getDictVal(part.enums, "partType");
       return type === "RainGlass" || type === "Collider" || getDictVal(part.enums, "lodType") === "AlwaysHidden";
     };
+    var isWheelPart = function (name) {
+      var part = partByName.get(name);
+      if (part && getDictVal(part.enums, "partType") === "Wheel") return true;
+      return /^(wheel|wfl|wfr|wrl|wrr|wml|wmr|roda|ban)/i.test(name || "");
+    };
+
     var meshById = new Map(dict(model.meshes).map(function (e) { return [e.key, e.value]; }));
     var matById = new Map(dict(model.materials).map(function (e) { return [e.key, e.value]; }));
     var texById = new Map(dict(model.textures).map(function (e) { return [e.key, e.value]; }));
@@ -389,6 +630,7 @@
       return texCache.get(id);
     };
     var matCache = new Map();
+    var allMats = [];
     var infoByName = new Map(dict(vdata && vdata.materials).map(function (e) { return [e.key, e.value]; }));
     var fileName = function (x) { return String(x || "").split(/[\\/]/).pop().toLowerCase(); };
     var livPart = partByName.get("_LiveryTexture");
@@ -403,32 +645,73 @@
       if (cv) col.setRGB(cv.x, cv.y, cv.z, THREE.SRGBColorSpace);
       var alpha = (cv && typeof cv.w === "number") ? cv.w : 1;
       var mainTexId = md ? getDictVal(md.textures, "_MainTex") : null;
+      var glowTexId = md ? getDictVal(md.textures, "_GlowTex") : null;
+      var mainTexMeta = (mainTexId !== null && mainTexId !== undefined) ? texById.get(mainTexId) : null;
+      var mainTexName = fileName(mainTexMeta && mainTexMeta.nameLCase);
       var info = infoByName.get(nm);
       var refl = info ? getDictVal(info.floats, "Reflections") : null;
-      var isLivery = !!(info && livName && fileName(getDictVal(info.strings, "DiffuseTexture")) === livName);
+      var isLivery = !!(livName && ((info && fileName(getDictVal(info.strings, "DiffuseTexture")) === livName) || mainTexName === livName));
       var isGlass = sh ? /glass|transparent/i.test(sh) : /glass|transparent|window|kaca/i.test(nm);
+      var isCar = !isGlass && (/carpaint/i.test(sh) || (/body|bodi|livery|paint|caros|exterior|carpaint/i.test(nm) && !/glass|kaca|window|lamp|light|glow|mirror|ban|tyre|tire|wheel|rim|chrome/i.test(nm)));
+      var isLamp = !isGlass && /glow|lamp/i.test(sh);
+      var isChrome = /chrome|velg|rim|stainless|exhaust|knalpot/i.test(nm) && !isLivery;
       var m;
+
       if (isGlass) {
         var raw = texById.get(mainTexId);
         var isKtx = raw && raw.bytes && raw.bytes[0] === 0xAB;
         var gmap = (raw && raw.bytes && !isKtx) ? makeGlassTex(raw, cv || { x: 0.1, y: 0.1, z: 0.1, w: 0.35 }) : getTex(mainTexId);
-        m = new THREE.MeshStandardMaterial({
+        m = new THREE.MeshPhysicalMaterial({
           color: (raw && !isKtx) ? 0xffffff : col,
           map: gmap || null,
-          opacity: (raw && !isKtx) ? 1 : Math.min(alpha, 0.35),
-          roughness: 0.08, metalness: 0, transparent: true, depthWrite: false, side: THREE.DoubleSide
+          opacity: (raw && !isKtx) ? 1 : Math.min(Math.max(alpha, 0.24), 0.42),
+          roughness: 0.07, metalness: 0, clearcoat: 1.0, clearcoatRoughness: 0.05,
+          envMapIntensity: 1.25, transparent: true, depthWrite: false, side: THREE.DoubleSide
         });
+        if (alpha <= 0.001) m.visible = false;
+      } else if (isLamp) {
+        var lmap = getTex(mainTexId);
+        var gTex = (glowTexId !== null && glowTexId !== undefined) ? getTex(glowTexId) : lmap;
+        m = new THREE.MeshPhysicalMaterial({
+          color: lmap ? 0xffffff : col,
+          map: lmap || null,
+          roughness: 0.28, metalness: 0, clearcoat: 0.45,
+          emissive: new THREE.Color(0xffffff),
+          emissiveMap: gTex || null,
+          emissiveIntensity: (glowTexId !== null && glowTexId !== undefined) ? 0.55 : 0.38,
+          sheen: 0.2, sheenColor: col
+        });
+        m._baseSheen = 0.2;
+        if (alpha === 0) m.visible = false;
+      } else if (isCar) {
+        var cmap = getTex(mainTexId);
+        var baseSheen = /carpaint/i.test(sh) ? 0.26 : 0.18;
+        m = new THREE.MeshPhysicalMaterial({
+          color: cmap ? 0xffffff : col,
+          map: cmap || null,
+          roughness: isChrome ? 0.15 : 0.25,
+          metalness: isChrome ? 0.82 : 0.12,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.08,
+          sheen: baseSheen,
+          sheenRoughness: 0.38,
+          sheenColor: new THREE.Color(0xdbeafe),
+          envMapIntensity: isChrome ? 1.35 : 1.05
+        });
+        m._baseSheen = baseSheen;
+        if (alpha === 0) m.visible = false;
       } else {
         var map = getTex(mainTexId);
         var hasAlpha = (mainTexId !== null && mainTexId !== undefined && alphaById.has(mainTexId)) || alpha < 0.99;
         m = new THREE.MeshStandardMaterial({
           color: map ? 0xffffff : col,
           map: map || null,
-          roughness: 0.45,
-          metalness: (refl !== null ? refl >= 0.5 : /chrome|metal/i.test(nm)) ? 0.85 : 0.1,
+          roughness: isChrome ? 0.16 : 0.45,
+          metalness: (refl !== null ? refl >= 0.5 : isChrome) ? 0.85 : 0.08,
           transparent: hasAlpha,
+          opacity: alpha < 0.99 ? alpha : 1,
           alphaTest: hasAlpha ? 0.05 : 0,
-          side: THREE.FrontSide
+          side: hasAlpha ? THREE.DoubleSide : THREE.FrontSide
         });
         if (alpha === 0) m.visible = false;
       }
@@ -436,16 +719,19 @@
       if (isGlass) { m._isGlass = true; m._tint = cv || { x: 0.1, y: 0.1, z: 0.1, w: 0.35 }; }
       if (isLivery) { m._isLivery = true; hasLiveryData = true; }
       matCache.set(id, m);
+      allMats.push(m);
       return m;
     };
 
     var root = new THREE.Group();
-    var buildNode = function (go) {
+    var buildNode = function (go, wheelAnc) {
       var obj = new THREE.Object3D(); root.add(obj); obj.name = go.name || "node";
       var p = go.position, q = go.rotation, s = go.localScale;
+      var isWheel = !!(wheelAnc || isWheelPart(obj.name));
       obj.position.set(-p.x, p.y, p.z);
       obj.quaternion.set(q.x, -q.y, -q.z, q.w);
       obj.scale.set(s.x, s.y, s.z);
+      if (isHidden(obj.name)) obj.visible = false;
       if (go.meshId && meshById.has(go.meshId)) {
         var md = meshById.get(go.meshId);
         if (md && md.vertices) {
@@ -469,23 +755,26 @@
             g.addGroup(st, o - st, si);
           });
           g.setIndex(new THREE.BufferAttribute(idx, 1));
-          if (!g.getAttribute("normal")) g.computeVertexNormals();
+          sanitizeGeometry(g);
           var ids = go.materialsIds ? Array.from(go.materialsIds) : [];
           var nG = g.groups.reduce(function (a, gr) { return Math.max(a, gr.materialIndex + 1); }, 1);
           var mats = [];
           for (var mi = 0; mi < nG; mi++) mats.push(getMat(ids[Math.min(mi, ids.length - 1)] || 0));
           var mesh = new THREE.Mesh(g, mats.length === 1 ? mats[0] : mats);
           mesh.name = obj.name;
+          mesh.userData.isWheel = isWheel;
+          mesh.castShadow = !mats.some(function (mt) { return mt && (mt._isGlass || mt.transparent); });
+          mesh.receiveShadow = true;
           if (mats.some(function (mt) { return mt && mt._isGlass; })) mesh.renderOrder = 2;
-          if (!isHidden(obj.name)) obj.add(mesh);
+          obj.add(mesh);
         }
       }
       if (go.children && go.children._items) {
-        for (var c = 0; c < go.children._size; c++) if (go.children._items[c]) buildNode(go.children._items[c]);
+        for (var c = 0; c < go.children._size; c++) if (go.children._items[c]) buildNode(go.children._items[c], isWheel);
       }
     };
-    dict(model.gameObjects).forEach(function (e) { buildNode(e.value); });
-    root.userData = { hasLiveryData: hasLiveryData };
+    dict(model.gameObjects).forEach(function (e) { buildNode(e.value, false); });
+    root.userData = { hasLiveryData: hasLiveryData, allMaterials: allMats, texCache: texCache };
     return root;
   }
 
@@ -516,33 +805,47 @@
     });
   }
 
-  function applyLiveryToModel(THREE, root, tex, flipY) {
+  function applyLiveryToModel(THREE, root, tex, flipY, opts) {
+    if (!root || !tex) return;
+    var o = opts || {};
+    var includeGlass = o.includeGlass !== false;
+    var flipV = !!o.flipV;
+    restoreDefaultLivery(root);
+
     tex.flipY = !!flipY;
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(1, flipV ? -1 : 1);
+    tex.offset.set(0, flipV ? 1 : 0);
     tex.needsUpdate = true;
+
     var byData = root.userData && root.userData.hasLiveryData;
     var glassTex = null;
     var withTint = function (c) {
       if (glassTex) return glassTex;
       var cv = document.createElement("canvas");
-      cv.width = tex.image.width; cv.height = tex.image.height;
+      cv.width = tex.image.naturalWidth || tex.image.width;
+      cv.height = tex.image.naturalHeight || tex.image.height;
       var ctx = cv.getContext("2d");
-      ctx.fillStyle = "rgba(" + Math.round(c.x * 255) + "," + Math.round(c.y * 255) + "," + Math.round(c.z * 255) + "," + Math.min(c.w, 0.35) + ")";
+      ctx.fillStyle = "rgba(" + Math.round(c.x * 255) + "," + Math.round(c.y * 255) + "," + Math.round(c.z * 255) + "," + Math.min(Math.max(c.w, 0.22), 0.40) + ")";
       ctx.fillRect(0, 0, cv.width, cv.height);
       ctx.drawImage(tex.image, 0, 0);
       glassTex = new THREE.CanvasTexture(cv);
       glassTex.flipY = !!flipY;
       glassTex.colorSpace = THREE.SRGBColorSpace;
       glassTex.wrapS = glassTex.wrapT = THREE.RepeatWrapping;
+      glassTex.repeat.copy(tex.repeat);
+      glassTex.offset.copy(tex.offset);
       return glassTex;
     };
-    root.traverse(function (o) {
-      if (!o.isMesh) return;
-      (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) {
+
+    root.traverse(function (node) {
+      if (!node.isMesh) return;
+      (Array.isArray(node.material) ? node.material : [node.material]).forEach(function (m) {
         if (!m) return;
         if (byData) {
           if (!m._isLivery) return;
+          if (m._isGlass && !includeGlass) return;
           saveOrigMatState(m);
           m.map = m._isGlass ? withTint(m._tint) : tex;
           if (m.color) m.color.set(0xffffff);
@@ -550,10 +853,12 @@
           m.needsUpdate = true;
           return;
         }
-        var mn = m.name || "", n = (o.name || "") + " " + mn;
+        var mn = m.name || "", n = (node.name || "") + " " + mn;
         if (/^glass[_\s-]?livery/i.test(mn)) {
+          if (!includeGlass) return;
           saveOrigMatState(m);
-          m.map = tex; m.transparent = true; m.depthWrite = false; m.needsUpdate = true;
+          m.map = m._tint ? withTint(m._tint) : tex;
+          m.transparent = true; m.depthWrite = false; m.needsUpdate = true;
         } else if (/^body[_\s-]?livery/i.test(mn) || (/body|bodi|livery|paint|exterior|caros|carpaint|chassis/i.test(n) && !/glass|kaca|window|lamp|light|ban|tyre|tire|wheel|rim|chrome|rain/i.test(n))) {
           saveOrigMatState(m);
           m.map = tex; if (m.color) m.color.set(0xffffff); m.needsUpdate = true;
@@ -956,22 +1261,28 @@
         var idx = currentIndex, it = items[idx], key = modelKeyFor(it), id = ++runId;
         shownIdx = idx;
         if (!key) { showMsg("Model 3D belum tersedia untuk tipe ini."); return; }
-        showMsg("Memuat preview 3D...");
+        showMsg("Memuat engine 3D...");
         ensureRenderer().then(function () {
           if (id !== runId) return;
           if (curM && curM.key === key) return;
-          return fetchBuf(MODELS[key]).then(function (b) { return new T.GLTFLoader().parseAsync(b, ""); }).then(function (g) {
+          return fetchBuf(MODELS[key], null, function (loaded, total) {
+            if (id === runId) showMsg(formatProgressMsg("Mengunduh model 3D...", loaded, total));
+          }).then(function (b) {
             if (id !== runId) return;
+            showMsg("Memproses model 3D...");
+            return new T.GLTFLoader().parseAsync(b, "");
+          }).then(function (g) {
+            if (!g || id !== runId) return;
             if (curM) scene.remove(curM.root);
             scene.add(g.scene); curM = { key: key, root: g.scene };
-            var box = new T.THREE.Box3().setFromObject(g.scene), size = box.getSize(new T.THREE.Vector3()), ctr = box.getCenter(new T.THREE.Vector3());
-            g.scene.position.y -= box.min.y; g.scene.position.x -= ctr.x; g.scene.position.z -= ctr.z;
-            var r = Math.max(size.x, size.y, size.z) || 1;
-            camera.position.set(r * 1.1, r * 0.55, r * 1.25); controls.target.set(0, size.y * 0.4, 0); controls.update();
+            var aligned = cleanAndAlignModel(T.THREE, g.scene);
+            var r = Math.max(aligned.size.x, aligned.size.y, aligned.size.z) || 1;
+            camera.position.set(r * 1.1, r * 0.55, r * 1.25); controls.target.set(0, aligned.size.y * 0.4, 0); controls.update();
             sun.position.set(r * 1.4, r * 2.5, r * 1.1);
           });
         }).then(function () {
           if (id !== runId || !curM) return;
+          showMsg("Memasang livery...");
           return fetchImageTexture(T.THREE, it.img, false);
         }).then(function (tex) {
           if (!tex || id !== runId) return;
@@ -1177,13 +1488,10 @@
     function fitAndPlace(root) {
       if (modelRoot) scene.remove(modelRoot);
       modelRoot = root; scene.add(root);
-      root.updateMatrixWorld(true);
-      var box = new T.THREE.Box3().setFromObject(root), sz = box.getSize(new T.THREE.Vector3()), ct = box.getCenter(new T.THREE.Vector3());
-      root.position.y -= box.min.y; root.position.x -= ct.x; root.position.z -= ct.z;
-      root.updateMatrixWorld(true);
-      var r = Math.max(sz.x, sz.y, sz.z) || 1;
-      var c2 = new T.THREE.Box3().setFromObject(root).getCenter(new T.THREE.Vector3());
-      camera.near = Math.max(r / 1000, 0.001); camera.far = Math.max(r * 200, 1000); camera.updateProjectionMatrix();
+      var aligned = cleanAndAlignModel(T.THREE, root);
+      var r = Math.max(aligned.size.x, aligned.size.y, aligned.size.z) || 1;
+      var c2 = aligned.center;
+      camera.near = Math.max(r / 1000, 0.02); camera.far = Math.max(r * 200, 1000); camera.updateProjectionMatrix();
       homeCam = { p: new T.THREE.Vector3(c2.x + r * 0.95, c2.y + r * 0.45, c2.z + r * 1.15), t: c2.clone() };
       camera.position.copy(homeCam.p); controls.target.copy(homeCam.t); controls.update();
     }
@@ -1208,13 +1516,17 @@
       ensureRenderer().then(function () {
         resize3d();
         if (modelRoot) return;
-        showMsg("Mengunduh file model...");
-        return fetchBuf(d.modelUrl).then(function (buf) {
-          var u = new Uint8Array(buf, 0, Math.min(4, buf.byteLength));
-          var isGlb = String.fromCharCode(u[0], u[1], u[2], u[3]) === "glTF";
-          isBussid = !isGlb;
-          if (isGlb) return new T.GLTFLoader().parseAsync(buf, "").then(function (g) { fitAndPlace(g.scene); });
-          fitAndPlace(buildBussidGroup(T.THREE, buf));
+        return fetchBuf(d.modelUrl, null, function (loaded, total) {
+          showMsg(formatProgressMsg("Mengunduh model...", loaded, total));
+        }).then(function (buf) {
+          showMsg("Memproses model 3D...");
+          return new Promise(function (resolve) { setTimeout(resolve, 20); }).then(function () {
+            var u = new Uint8Array(buf, 0, Math.min(4, buf.byteLength));
+            var isGlb = String.fromCharCode(u[0], u[1], u[2], u[3]) === "glTF";
+            isBussid = !isGlb;
+            if (isGlb) return new T.GLTFLoader().parseAsync(buf, "").then(function (g) { fitAndPlace(g.scene); });
+            fitAndPlace(buildBussidGroup(T.THREE, buf));
+          });
         });
       }).then(function () {
         hideMsg();
@@ -1257,9 +1569,38 @@
   }
 
   // =========================================================
-  // 3. SR MOD VIEWER (#srMasterApp) — Support .bussidmod & .glb
-  //    LCP-friendly: 2D tetap tampil saat 3D sedang dimuat
+  // 3. SR MOD VIEWER (#srMasterApp) — .bussidmod & .glb + Panorama 360 HDRI PBR
   // =========================================================
+  var HDRI_PRESETS = {
+    parkiran: { label: "Parkiran Taman", slug: "park_parking", fogHex: 0xcbd8e4, baseRot: 145 },
+    sawah:    { label: "Jalan & Sawah", slug: "rural_asphalt_road", fogHex: 0xcfdce8, baseRot: 12 },
+    gunung:   { label: "Gunung & Awan", slug: "alps_field", fogHex: 0xc7d8ea, baseRot: 195 },
+    hutan:    { label: "Hutan Rindang", slug: "forest_slope", fogHex: 0xbac7b8, baseRot: 40 },
+    padang:   { label: "Padang Rumput Pedesaan", slug: "meadow_2", fogHex: 0xd1dfec, baseRot: 90 }
+  };
+
+  function hash2(x, y, seed) {
+    var s = seed || 1337;
+    var n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 1442695041);
+    n = (n ^ (n >>> 13)) * 1274126177;
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+  }
+  function valueNoise2D(x, y, seed) {
+    var xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    var u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    var a = hash2(xi, yi, seed), b = hash2(xi + 1, yi, seed);
+    var c = hash2(xi, yi + 1, seed), d = hash2(xi + 1, yi + 1, seed);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  }
+  function fbm2D(x, y, octaves, seed) {
+    var val = 0, amp = 0.5, freq = 1, norm = 0, oct = octaves || 3, sd = seed || 1337;
+    for (var i = 0; i < oct; i++) {
+      val += valueNoise2D(x * freq, y * freq, sd + i * 97) * amp;
+      norm += amp; amp *= 0.5; freq *= 2.0;
+    }
+    return val / norm;
+  }
+
   function initSrModViewer() {
     var mount = document.getElementById("srMasterApp");
     var data = window.MOD_VIEW_DATA;
@@ -1271,6 +1612,8 @@
     var mode3d = data.default3d !== false;
     var useLivery = false;
     var hideModeBtn = false;
+    var gearOpen = false;
+    var panoActive = false;
     var customLiv = null;
     var customFileUrl = "";
     var lastCustomSrc = "";
@@ -1279,6 +1622,9 @@
       var st = document.createElement("style");
       st.id = "srLivExtraCss";
       st.textContent =
+        ".sr-card .sts-slider-wrapper.sr-is-full{position:fixed!important;inset:0!important;z-index:9999!important;width:100vw!important;height:100vh!important;max-height:none!important;aspect-ratio:auto!important;border-radius:0!important;margin:0!important;background:#0b0f15;}" +
+        "body.sr-full-lock{overflow:hidden!important;}" +
+        ".sr-card .sts3d-ctrl{left:10px!important;right:auto!important;}" +
         ".sr-card .sr-liv-opts{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%;margin-top:8px;}" +
         ".sr-card .sr-chk-btn{display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 8px;border-radius:6px;background:#1e293b;border:1px solid #334155;color:#e2e8f0;font-size:12px;font-weight:600;cursor:pointer;user-select:none;}" +
         ".sr-card .sr-chk-btn input{margin:0;width:14px;height:14px;accent-color:#0284c7;cursor:pointer;}" +
@@ -1288,7 +1634,33 @@
         ".sr-card .sr-try-file{height:36px;padding:0 8px;background:#2e1065;color:#ede9fe;border-right:1px solid rgba(255,255,255,.2);font-size:11.5px;font-weight:600;display:flex;align-items:center;justify-content:center;cursor:pointer;min-width:0;}" +
         ".sr-card .sr-try-file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}" +
         ".sr-card .sr-try-go{height:36px;padding:0 8px;background:#7c3aed;color:#fff;border:0;font-size:12px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;text-align:center;}" +
-        ".sr-card .sr-try-go:hover{background:#6d28d9;}";
+        ".sr-card .sr-try-go:hover{background:#6d28d9;}" +
+        ".sr-card .sr-pano-btn{width:100%;margin-top:8px;min-height:38px;padding:8px 12px;border-radius:6px;border:1px solid #0284c7;background:linear-gradient(135deg,#0c4a6e,#0369a1);color:#f0f9ff;font-size:12.5px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:7px;transition:filter .15s,background .15s;}" +
+        ".sr-card .sr-pano-btn:hover{filter:brightness(1.08);}" +
+        ".sr-card .sr-pano-btn.active{background:linear-gradient(135deg,#065f46,#059669);border-color:#34d399;color:#ecfdf5;}" +
+        ".sr-card .sr-prog-wrap{width:180px;max-width:75%;height:6px;background:rgba(255,255,255,.2);border-radius:99px;overflow:hidden;margin:6px auto 0;}" +
+        ".sr-card .sr-prog-bar{width:0%;height:100%;background:#38bdf8;border-radius:99px;transition:width .12s linear;}" +
+        ".sr-card .sr-gear-btn{position:absolute;top:10px;right:10px;z-index:26;width:34px;height:34px;border-radius:8px;border:1px solid rgba(148,163,184,.35);background:rgba(15,23,42,.82);backdrop-filter:blur(6px);color:#f1f5f9;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:border-color .15s,background .15s;}" +
+        ".sr-card .sr-gear-btn:hover,.sr-card .sr-gear-btn.active{border-color:#38bdf8;background:rgba(12,74,110,.9);color:#fff;}" +
+        ".sr-card .sr-hdri-badge{position:absolute;bottom:34px;left:10px;z-index:24;padding:4px 10px;border-radius:999px;background:rgba(12,18,28,.82);backdrop-filter:blur(6px);border:1px solid rgba(56,189,248,.4);font-size:11px;color:#e0f2fe;pointer-events:none;display:flex;align-items:center;gap:6px;}" +
+        ".sr-card .sr-hdri-badge.hide{display:none!important;}" +
+        ".sr-card .sr-hdri-dot{width:7px;height:7px;border-radius:50%;background:#38bdf8;box-shadow:0 0 8px #38bdf8;}" +
+        ".sr-card .sr-gear-drawer{position:absolute;top:48px;right:10px;z-index:28;width:296px;max-width:calc(100% - 20px);max-height:calc(100% - 58px);overflow-y:auto;background:rgba(15,23,42,.95);backdrop-filter:blur(10px);border:1px solid rgba(148,163,184,.32);border-radius:11px;padding:10px 11px;color:#e2e8f0;font-size:11.5px;box-shadow:0 12px 30px rgba(0,0,0,.55);display:none;}" +
+        ".sr-card .sr-gear-drawer.open{display:block;}" +
+        ".sr-card .sr-gd-sec{border-top:1px solid rgba(148,163,184,.18);padding-top:8px;margin-top:8px;display:grid;gap:6px;}" +
+        ".sr-card .sr-gd-sec:first-child{border-top:0;padding-top:0;margin-top:0;}" +
+        ".sr-card .sr-gd-head{display:flex;align-items:center;justify-content:space-between;font-weight:700;font-size:12px;color:#f8fafc;}" +
+        ".sr-card .sr-gd-close{background:transparent;border:0;color:#94a3b8;font-size:16px;line-height:1;cursor:pointer;padding:0 4px;}" +
+        ".sr-card .sr-gd-grid2{display:grid;grid-template-columns:1fr 1fr;gap:5px;}" +
+        ".sr-card .sr-gd-angles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;}" +
+        ".sr-card .sr-gd-btn{min-height:29px;padding:4px 6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:11px;font-weight:600;cursor:pointer;text-align:center;display:inline-flex;align-items:center;justify-content:center;}" +
+        ".sr-card .sr-gd-btn:hover{border-color:#38bdf8;}" +
+        ".sr-card .sr-gd-btn.active{background:#0c4a6e;border-color:#38bdf8;color:#fff;}" +
+        ".sr-card .sr-gd-row{display:grid;grid-template-columns:98px minmax(0,1fr);gap:6px;align-items:center;color:#cbd5e1;font-size:11px;}" +
+        ".sr-card .sr-gd-row select{width:100%;height:27px;padding:2px 6px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#f1f5f9;font-size:11px;}" +
+        ".sr-card .sr-gd-row input[type=range]{width:100%;accent-color:#0ea5e9;margin:0;}" +
+        ".sr-card .sr-gd-chk{display:flex;align-items:center;gap:5px;font-size:11px;color:#e2e8f0;cursor:pointer;user-select:none;}" +
+        ".sr-card .sr-gd-chk input{margin:0;width:13px;height:13px;accent-color:#0ea5e9;}";
       document.head.appendChild(st);
     }
 
@@ -1299,11 +1671,70 @@
         '<div class="sts-mobile-slider" data-el="slider"><img data-el="img2d" alt="Livery" fetchpriority="high"/></div>' +
         (mods.length > 1 ? '<button type="button" class="sts-nav-btn right" data-el="modNext" aria-label="Mod berikutnya">&#10095;</button>' : '') +
         '<div class="sts3d-ctrl"><button type="button" class="sts3d-btn" data-el="modeBtn" style="display:none;">2D Livery View</button></div>' +
+        '<button type="button" class="sr-gear-btn" data-el="gearBtn" title="Pengaturan 3D &amp; Panorama" aria-label="Pengaturan 3D">' +
+          '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<circle cx="12" cy="12" r="3"></circle>' +
+            '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>' +
+          '</svg>' +
+        '</button>' +
+        '<div class="sr-gear-drawer" data-el="gearDrawer">' +
+          '<div class="sr-gd-sec">' +
+            '<div class="sr-gd-head"><span>Panorama 360&#176; (HDRI)</span><button type="button" class="sr-gd-close" data-el="gearClose" aria-label="Tutup">&times;</button></div>' +
+            '<div class="sr-gd-grid2" data-el="sceneGrid">' +
+              '<button type="button" class="sr-gd-btn active" data-scene="parkiran">Parkiran Taman</button>' +
+              '<button type="button" class="sr-gd-btn" data-scene="sawah">Jalan &amp; Sawah</button>' +
+              '<button type="button" class="sr-gd-btn" data-scene="gunung">Gunung &amp; Awan</button>' +
+              '<button type="button" class="sr-gd-btn" data-scene="hutan">Hutan Rindang</button>' +
+              '<button type="button" class="sr-gd-btn" data-scene="padang" style="grid-column:span 2">Padang Rumput Pedesaan</button>' +
+            '</div>' +
+            '<label class="sr-gd-btn" style="width:100%">Upload HDRI (.hdr) / Panorama 360&#176;<input type="file" data-el="customPano" accept=".hdr,image/jpeg,image/png,image/webp" style="display:none;"/></label>' +
+            '<div class="sr-gd-row"><span>Kualitas HDRI</span><select data-el="hdriQuality"><option value="1k" selected="selected">1K Ringan (~1.5 MB)</option><option value="2k">2K HD (~5 MB)</option><option value="4k">4K Ultra (~20 MB)</option></select></div>' +
+            '<div class="sr-gd-row"><span>Putar Panorama</span><input type="range" data-el="panoRot" min="0" max="360" step="1" value="145"/></div>' +
+            '<div class="sr-gd-row"><span>Skala Latar</span><input type="range" data-el="skyScale" min="0.6" max="2.2" step="0.05" value="1.0"/></div>' +
+            '<div class="sr-gd-row"><span>Exposure</span><input type="range" data-el="exposureVal" min="0.55" max="1.65" step="0.03" value="0.98"/></div>' +
+          '</div>' +
+          '<div class="sr-gd-sec">' +
+            '<div class="sr-gd-head"><span>Efek Visual &amp; PBR</span></div>' +
+            '<div class="sr-gd-row"><span>Wet Reflection</span><input type="range" data-el="reflStrength" min="0" max="0.45" step="0.01" value="0"/></div>' +
+            '<div class="sr-gd-row"><span>Emissive Bloom</span><input type="range" data-el="bloomStrength" min="0" max="0.6" step="0.02" value="0.12"/></div>' +
+            '<div class="sr-gd-row"><span>Distance Fog</span><input type="range" data-el="fogDensity" min="0" max="0.012" step="0.0005" value="0.001"/></div>' +
+            '<div class="sr-gd-row"><span>Asphalt Bump</span><input type="range" data-el="bumpScale" min="0" max="0.10" step="0.005" value="0.03"/></div>' +
+            '<div class="sr-gd-grid2">' +
+              '<label class="sr-gd-chk"><input type="checkbox" data-el="chkShadow" checked="checked"/>Soft Shadow</label>' +
+              '<label class="sr-gd-chk"><input type="checkbox" data-el="chkAO" checked="checked"/>Contact AO</label>' +
+              '<label class="sr-gd-chk"><input type="checkbox" data-el="chkRim" checked="checked"/>Fresnel Rim</label>' +
+              '<label class="sr-gd-chk"><input type="checkbox" data-el="chkSSS" checked="checked"/>SSS Sheen</label>' +
+              '<label class="sr-gd-chk"><input type="checkbox" data-el="chkACES" checked="checked"/>ACES Filmic</label>' +
+              '<label class="sr-gd-chk"><input type="checkbox" data-el="chkFlipV"/>Balik Tekstur V</label>' +
+              '<label class="sr-gd-chk" style="grid-column:span 2"><input type="checkbox" data-el="chkLivGlass" checked="checked"/>Pasang Livery ke Kaca</label>' +
+            '</div>' +
+          '</div>' +
+          '<div class="sr-gd-sec">' +
+            '<div class="sr-gd-head"><span>Kamera &amp; Posisi</span></div>' +
+            '<div class="sr-gd-angles">' +
+              '<button type="button" class="sr-gd-btn active" data-angle="front">Depan</button>' +
+              '<button type="button" class="sr-gd-btn" data-angle="back">Belakang</button>' +
+              '<button type="button" class="sr-gd-btn" data-angle="right">Kanan</button>' +
+              '<button type="button" class="sr-gd-btn" data-angle="left">Kiri</button>' +
+              '<button type="button" class="sr-gd-btn" data-el="fullBtn" title="Fullsize">&#x26F6;</button>' +
+            '</div>' +
+            '<div class="sr-gd-row"><span>Gaya Sudut</span><select data-el="shotStyle"><option value="showcase" selected="selected">3/4 Sinematik</option><option value="ortho">Lurus</option></select></div>' +
+            '<div class="sr-gd-row"><span>Arah Depan</span><select data-el="frontOffset"><option value="0" selected="selected">0&#176; (Default)</option><option value="90">90&#176;</option><option value="180">180&#176; (Balik)</option><option value="270">270&#176;</option></select></div>' +
+            '<div class="sr-gd-row"><span>Jarak Kamera</span><input type="range" data-el="camDist" min="0.65" max="1.9" step="0.04" value="1.06"/></div>' +
+            '<div class="sr-gd-row"><span>Tinggi Kamera</span><input type="range" data-el="camHeight" min="0.12" max="0.85" step="0.02" value="0.30"/></div>' +
+            '<div class="sr-gd-row"><span>Offset Roda (Y)</span><input type="range" data-el="groundOffset" min="-0.30" max="0.30" step="0.01" value="0.00"/></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="sr-hdri-badge hide" data-el="hdriBadge"><span class="sr-hdri-dot"></span><span data-el="hdriBadgeTxt"></span></div>' +
         '<div class="sts3d-stage" data-el="stage">' +
           '<canvas class="sts3d-canvas" data-el="canvas" tabindex="0"></canvas>' +
           '<div class="sts3d-hint">Geser: putar | Cubit/scroll: zoom</div>' +
         '</div>' +
-        '<div class="sts3d-msg hide" data-el="msg"><span data-el="msgTxt"></span><button type="button" class="sts3d-msg-rl" data-el="msgRl">Reload 3D</button></div>' +
+        '<div class="sts3d-msg hide" data-el="msg">' +
+          '<span data-el="msgTxt"></span>' +
+          '<div class="sr-prog-wrap" data-el="progWrap" style="display:none;"><div class="sr-prog-bar" data-el="progBar"></div></div>' +
+          '<button type="button" class="sts3d-msg-rl" data-el="msgRl">Reload 3D</button>' +
+        '</div>' +
       '</div>' +
       '<div class="sts-download-box" data-el="dlBox"></div>' +
       '<div class="sts-image-title" data-el="modTitle"></div>' +
@@ -1318,20 +1749,50 @@
         '<input type="url" class="sr-try-url" data-el="tryUrl" placeholder="URL PNG/JPEG..." />' +
         '<label class="sr-try-file"><input type="file" data-el="tryFile" accept="image/png,image/jpeg,.png,.jpg,.jpeg" style="display:none;" /><span data-el="tryFileTxt">Upload PNG/JPG</span></label>' +
         '<button type="button" class="sr-try-go" data-el="tryGo">Coba Livery</button>' +
-      '</div>';
+      '</div>' +
+      '<button type="button" class="sr-pano-btn" data-el="panoToggle">Aktifkan Panorama 360&#176;</button>';
 
     var q = function (k) { return mount.querySelector('[data-el="' + k + '"]'); };
     var preview = q("preview"), img2d = q("img2d"), modeBtn = q("modeBtn");
+    var gearBtn = q("gearBtn"), gearDrawer = q("gearDrawer"), gearClose = q("gearClose");
+    var hdriBadge = q("hdriBadge"), hdriBadgeTxt = q("hdriBadgeTxt");
     var modPrev = q("modPrev"), modNext = q("modNext");
     var stage = q("stage"), canvas = q("canvas"), msgEl = q("msg"), msgTxt = q("msgTxt"), msgRl = q("msgRl");
+    var progWrap = q("progWrap"), progBar = q("progBar");
     var dlBox = q("dlBox"), livDlBox = q("livDlBox"), modTitleEl = q("modTitle"), livTitleEl = q("livTitle"), thumbsEl = q("thumbs");
     var livOptsEl = q("livOpts"), chkUseLiv = q("chkUseLiv"), chkHideBtn = q("chkHideBtn");
     var tryUrlIn = q("tryUrl"), tryFileIn = q("tryFile"), tryFileTxt = q("tryFileTxt"), tryGoBtn = q("tryGo");
+    var panoToggleBtn = q("panoToggle");
+
+    // Gear controls
+    var customPanoIn = q("customPano"), hdriQualityEl = q("hdriQuality"), panoRotEl = q("panoRot"), skyScaleEl = q("skyScale"), exposureEl = q("exposureVal");
+    var reflEl = q("reflStrength"), bloomEl = q("bloomStrength"), fogEl = q("fogDensity"), bumpEl = q("bumpScale");
+    var chkShadow = q("chkShadow"), chkAO = q("chkAO"), chkRim = q("chkRim"), chkSSS = q("chkSSS"), chkACES = q("chkACES"), chkFlipV = q("chkFlipV"), chkLivGlass = q("chkLivGlass");
+    var shotStyleEl = q("shotStyle"), frontOffsetEl = q("frontOffset"), camDistEl = q("camDist"), camHeightEl = q("camHeight"), groundOffsetEl = q("groundOffset"), fullBtn = q("fullBtn");
 
     function curMod() { return mods[modIdx]; }
     function curLivs() { var m = curMod(); return Array.isArray(m.liveries) ? m.liveries : []; }
-    function showMsg(t, isErr) { msgTxt.textContent = t; msgEl.className = "sts3d-msg" + (isErr ? " err" : ""); }
-    function hideMsg() { msgEl.className = "sts3d-msg hide"; }
+    function setBadge(txt) {
+      if (!txt) { hdriBadge.classList.add("hide"); return; }
+      hdriBadgeTxt.textContent = txt;
+      hdriBadge.classList.remove("hide");
+    }
+    function setProg(pct) {
+      if (!progWrap || !progBar) return;
+      if (typeof pct === "number" && !isNaN(pct)) {
+        progWrap.style.display = "block";
+        progBar.style.width = Math.max(0, Math.min(100, pct)) + "%";
+      } else {
+        progWrap.style.display = "none";
+        progBar.style.width = "0%";
+      }
+    }
+    function showMsg(t, isErr, pct) {
+      msgTxt.textContent = t;
+      msgEl.className = "sts3d-msg" + (isErr ? " err" : "");
+      setProg(isErr ? null : pct);
+    }
+    function hideMsg() { msgEl.className = "sts3d-msg hide"; setProg(null); }
 
     function renderDl() {
       dlBox.innerHTML = "";
@@ -1396,9 +1857,7 @@
 
     function syncSize(bytes) {
       if (!bytes || isNaN(bytes)) return;
-      var txt = bytes >= 1048576
-        ? (bytes / 1048576).toFixed(1).replace(/\.0$/, "") + " MB"
-        : (bytes >= 1024 ? Math.round(bytes / 1024) + " KB" : bytes + " B");
+      var txt = formatBytes(bytes);
       document.querySelectorAll('[data-sync="size"]').forEach(function (el) { el.textContent = txt; });
     }
 
@@ -1436,11 +1895,24 @@
       preview.classList.toggle("sts3d-ready", showStageNow);
       stage.classList.toggle("show", showStageNow);
       modTitleEl.textContent = (mods.length > 1 ? "(" + (modIdx + 1) + "/" + mods.length + ") " : "") + (m.name || "");
+
+      // Gear icon hanya tampil di mode 3D & ikut tersembunyi saat Hide Button dicentang
+      var showGear = mode3d && !hideModeBtn;
+      gearBtn.style.display = showGear ? "inline-flex" : "none";
+      if (!showGear && gearOpen) {
+        gearOpen = false;
+        gearDrawer.classList.remove("open");
+        gearBtn.classList.remove("active");
+      }
+
+      panoToggleBtn.classList.toggle("active", panoActive);
+      panoToggleBtn.innerHTML = panoActive ? "Panorama 360&#176; Aktif (Klik untuk Matikan)" : "Aktifkan Panorama 360&#176;";
+
       if (!livs.length) {
         modeBtn.style.display = "none";
         livTitleEl.textContent = "";
         livTitleEl.style.display = "none";
-        if (livOptsEl) livOptsEl.style.display = "none";
+        if (livOptsEl) livOptsEl.style.display = "grid";
       } else {
         modeBtn.style.display = hideModeBtn ? "none" : "inline-flex";
         modeBtn.classList.toggle("on", mode3d);
@@ -1459,102 +1931,797 @@
       renderDl();
     }
 
-    var T = null, initP = null, renderer, scene, camera, controls, sun, curM = null, loadedUrl = "", isBussid = true, livTex = null, runId = 0, sizeByUrl = {};
+    // --- 3D ENGINE + LAZY PANORAMA / 11-STAGE PBR ---
+    var T = null, P = null, initP = null, panoInitP = null;
+    var renderer, scene, camera, controls, sun, rimLight, defaultEnvTex = null;
+    var pmrem = null, composer = null, bloomPass = null;
+    var planarReflector = null, groundDetailMesh = null, groundDetailMat = null, shadowPlane = null, aoPlane = null, aoCanvas = null, aoTexture = null;
+    var rgbeLoader = null, hdriCache = new Map(), currentSceneKey = "parkiran", activeEnvTex = null, customEnvEntry = null, groundedSkybox = null;
+    var sunBaseVec = null, envLoadToken = 0;
+    var curM = null, loadedUrl = "", isBussid = true, livTex = null, runId = 0, sizeByUrl = {};
+    var modelBox = null, modelCenter = null, modelRadius = 4.8, modelBaseY = 0, activeAngle = "front";
+
+    function onResize3d() {
+      if (!renderer) return;
+      var w = Math.max(1, stage.clientWidth || preview.clientWidth || 320);
+      var h = Math.max(1, stage.clientHeight || preview.clientHeight || 320);
+      renderer.setSize(w, h, false);
+      if (composer) composer.setSize(w, h);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+
+    function renderFrame() {
+      if (!renderer || !scene || !camera) return;
+      controls.update();
+      if (panoActive && composer && bloomPass && bloomPass.enabled) composer.render();
+      else renderer.render(scene, camera);
+    }
+
     function ensureRenderer() {
       if (initP) return initP;
       initP = loadThreeModules().then(function (m) {
         T = m;
-        renderer = new T.THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: "high-performance" });
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-        renderer.outputColorSpace = T.THREE.SRGBColorSpace;
-        renderer.toneMapping = T.THREE.ACESFilmicToneMapping;
+        var THREE = T.THREE;
+        sunBaseVec = new THREE.Vector3(0.55, 0.72, 0.42).normalize();
+        modelCenter = new THREE.Vector3(0, 0.8, 0);
+
+        renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: "high-performance" });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 0.98;
         renderer.setClearColor(0x252a30, 1);
-        scene = new T.THREE.Scene();
-        scene.environment = new T.THREE.PMREMGenerator(renderer).fromScene(new T.RoomEnvironment(), 0.04).texture;
-        camera = new T.THREE.PerspectiveCamera(42, 1, 0.01, 2000);
-        scene.add(new T.THREE.HemisphereLight(0xdfe8ff, 0x3a3f48, 0.8));
-        sun = new T.THREE.DirectionalLight(0xffffff, 2.2); scene.add(sun);
-        controls = new T.OrbitControls(camera, canvas); controls.enableDamping = true;
-        if ("ResizeObserver" in window) new ResizeObserver(function () {
-          if (!renderer || !stage.clientWidth) return;
-          renderer.setSize(stage.clientWidth, stage.clientHeight, false);
-          camera.aspect = stage.clientWidth / stage.clientHeight; camera.updateProjectionMatrix();
-        }).observe(stage);
+        renderer.shadowMap.enabled = false;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+        scene = new THREE.Scene();
+        pmrem = new THREE.PMREMGenerator(renderer);
+        pmrem.compileEquirectangularShader();
+        defaultEnvTex = pmrem.fromScene(new T.RoomEnvironment(), 0.04).texture;
+        scene.environment = defaultEnvTex;
+
+        camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.05, 1500);
+        scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x3a3f48, 0.65));
+
+        sun = new THREE.DirectionalLight(0xfff8eb, 2.2);
+        sun.castShadow = true;
+        sun.shadow.mapSize.set(2048, 2048);
+        sun.shadow.bias = -0.0003;
+        sun.shadow.normalBias = 0.02;
+        scene.add(sun, sun.target);
+
+        rimLight = new THREE.DirectionalLight(0xc8e4ff, 0.95);
+        rimLight.visible = false;
+        scene.add(rimLight, rimLight.target);
+
+        controls = new T.OrbitControls(camera, canvas);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.08;
+
+        if ("ResizeObserver" in window) new ResizeObserver(onResize3d).observe(stage);
       }).catch(function (e) { initP = null; throw e; });
       return initP;
+    }
+
+    function createMicroAsphaltMaps(THREE) {
+      var S = 256;
+      var colC = document.createElement("canvas"); colC.width = colC.height = S;
+      var bmpC = document.createElement("canvas"); bmpC.width = bmpC.height = S;
+      var rghC = document.createElement("canvas"); rghC.width = rghC.height = S;
+      var cg = colC.getContext("2d"), bg = bmpC.getContext("2d"), rg = rghC.getContext("2d");
+      var colImg = cg.createImageData(S, S), bmpImg = bg.createImageData(S, S), rghImg = rg.createImageData(S, S);
+      var cd = colImg.data, bd = bmpImg.data, rd = rghImg.data;
+      for (var y = 0; y < S; y++) {
+        for (var x = 0; x < S; x++) {
+          var idx = (y * S + x) * 4;
+          var macro = fbm2D(x * 0.05, y * 0.05, 3, 211);
+          var grain = hash2(x, y, 733);
+          var damp = fbm2D(x * 0.03, y * 0.03, 3, 509);
+          var base = 98 + (macro - 0.5) * 34 + (grain - 0.5) * 42;
+          cd[idx] = clamp255(base); cd[idx + 1] = clamp255(base + 1); cd[idx + 2] = clamp255(base + 3); cd[idx + 3] = 255;
+          var hVal = clamp255(128 + (grain - 0.5) * 130 + (macro - 0.5) * 55);
+          bd[idx] = bd[idx + 1] = bd[idx + 2] = hVal; bd[idx + 3] = 255;
+          var rVal = damp > 0.56 ? clamp255(88 + grain * 45) : clamp255(185 + grain * 55);
+          rd[idx] = rd[idx + 1] = rd[idx + 2] = rVal; rd[idx + 3] = 255;
+        }
+      }
+      cg.putImageData(colImg, 0, 0); bg.putImageData(bmpImg, 0, 0); rg.putImageData(rghImg, 0, 0);
+      var aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      var setup = function (cvEl, isSRGB) {
+        var t = new THREE.CanvasTexture(cvEl);
+        if (isSRGB) t.colorSpace = THREE.SRGBColorSpace;
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.repeat.set(20, 20);
+        t.anisotropy = aniso;
+        return t;
+      };
+      return { map: setup(colC, true), bumpMap: setup(bmpC, false), roughnessMap: setup(rghC, false) };
+    }
+
+    function createSoftRadialAlpha(THREE) {
+      var S = 256, c = document.createElement("canvas"); c.width = c.height = S;
+      var g = c.getContext("2d");
+      var grd = g.createRadialGradient(S / 2, S / 2, S * 0.05, S / 2, S / 2, S * 0.48);
+      grd.addColorStop(0, "rgba(255,255,255,1)");
+      grd.addColorStop(0.45, "rgba(255,255,255,0.65)");
+      grd.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = grd; g.fillRect(0, 0, S, S);
+      return new THREE.CanvasTexture(c);
+    }
+
+    function bakeVehicleContactAO() {
+      if (!aoCanvas || !aoPlane || !curM || !modelBox) return;
+      var THREE = T.THREE;
+      var S = 512, g = aoCanvas.getContext("2d");
+      g.clearRect(0, 0, S, S);
+      var size = modelBox.getSize(new THREE.Vector3());
+      var ctr = modelBox.getCenter(new THREE.Vector3());
+      var padX = Math.max(0.8, size.x * 1.45), padZ = Math.max(0.8, size.z * 1.35);
+
+      g.save();
+      g.translate(S / 2, S / 2);
+      g.scale(size.x / padX, size.z / padZ);
+      var bodyGrd = g.createRadialGradient(0, 0, S * 0.06, 0, 0, S * 0.48);
+      bodyGrd.addColorStop(0, "rgba(0,0,0,0.72)");
+      bodyGrd.addColorStop(0.62, "rgba(0,0,0,0.38)");
+      bodyGrd.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = bodyGrd;
+      g.beginPath(); g.arc(0, 0, S * 0.48, 0, Math.PI * 2); g.fill();
+      g.restore();
+
+      curM.traverse(function (o) {
+        if (!o.isMesh || !isMeshShown(o)) return;
+        var nm = ((o.parent && o.parent.name) || o.name || "");
+        if (!/^(wheel|wfl|wfr|wrl|wrr|wml|wmr|roda|ban)/i.test(nm) && !(o.userData && o.userData.isWheel)) return;
+        var wb = new THREE.Box3().setFromObject(o);
+        if (wb.isEmpty()) return;
+        var wc = wb.getCenter(new THREE.Vector3()), ws = wb.getSize(new THREE.Vector3());
+        var ux = ((wc.x - ctr.x) / padX + 0.5) * S;
+        var uz = ((wc.z - ctr.z) / padZ + 0.5) * S;
+        var rx = Math.max(12, (ws.x / padX) * S * 0.85);
+        var rz = Math.max(16, (ws.z / padZ) * S * 0.72);
+        g.save();
+        g.translate(ux, uz);
+        g.scale(1, rz / rx);
+        var wGrd = g.createRadialGradient(0, 0, rx * 0.1, 0, 0, rx);
+        wGrd.addColorStop(0, "rgba(0,0,0,0.92)");
+        wGrd.addColorStop(0.55, "rgba(0,0,0,0.45)");
+        wGrd.addColorStop(1, "rgba(0,0,0,0)");
+        g.fillStyle = wGrd;
+        g.beginPath(); g.arc(0, 0, rx, 0, Math.PI * 2); g.fill();
+        g.restore();
+      });
+
+      aoTexture.needsUpdate = true;
+      aoPlane.position.set(ctr.x, 0.003, ctr.z);
+      aoPlane.scale.set(padX, padZ, 1);
+    }
+
+    function ensurePanoPipeline() {
+      if (panoInitP) return panoInitP;
+      panoInitP = Promise.all([ensureRenderer(), loadThreePanoModules()]).then(function (res) {
+        P = res[1];
+        var THREE = T.THREE;
+        rgbeLoader = new P.RGBELoader();
+
+        composer = new P.EffectComposer(renderer);
+        var renderPass = new P.RenderPass(scene, camera);
+        bloomPass = new P.UnrealBloomPass(new THREE.Vector2(1024, 576), 0.12, 0.32, 1.18);
+        if (bloomPass.materialHighPass && bloomPass.materialHighPass.fragmentShader) {
+          bloomPass.materialHighPass.fragmentShader = bloomPass.materialHighPass.fragmentShader.replace(
+            "vec4 texel = texture2D( tDiffuse, vUv );",
+            "vec4 texel = texture2D( tDiffuse, vUv );\n\tif ( !(texel.r >= 0.0) ) texel.r = 0.0;\n\tif ( !(texel.g >= 0.0) ) texel.g = 0.0;\n\tif ( !(texel.b >= 0.0) ) texel.b = 0.0;\n\ttexel.rgb = min( texel.rgb, vec3( 16.0 ) );"
+          );
+          bloomPass.materialHighPass.needsUpdate = true;
+        }
+        composer.addPass(renderPass);
+        composer.addPass(bloomPass);
+        composer.addPass(new P.OutputPass());
+
+        var SoftPuddleShader = {
+          name: "SoftPuddleReflectorShader",
+          uniforms: { color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null }, uOpacity: { value: 0 } },
+          vertexShader: "uniform mat4 textureMatrix; varying vec4 vUv; varying vec2 vLocalUv; void main(){ vLocalUv = uv; vUv = textureMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+          fragmentShader: "uniform vec3 color; uniform sampler2D tDiffuse; uniform float uOpacity; varying vec4 vUv; varying vec2 vLocalUv; void main(){ vec4 base = texture2DProj(tDiffuse, vUv); float dist = length(vLocalUv - vec2(0.5)) * 2.0; float feather = smoothstep(1.0, 0.22, dist); vec3 reflCol = min(base.rgb * color, vec3(1.6)); gl_FragColor = vec4(reflCol, uOpacity * feather); }"
+        };
+        planarReflector = new P.Reflector(new THREE.PlaneGeometry(18, 18), {
+          shader: SoftPuddleShader, clipBias: 0.003, textureWidth: 768, textureHeight: 768, color: 0xd0d8e0
+        });
+        planarReflector.rotation.x = -Math.PI / 2;
+        planarReflector.position.y = 0.0006;
+        planarReflector.renderOrder = -5;
+        planarReflector.material.transparent = true;
+        planarReflector.material.depthWrite = false;
+        planarReflector.visible = false;
+        scene.add(planarReflector);
+
+        var micro = createMicroAsphaltMaps(THREE);
+        groundDetailMat = new THREE.MeshStandardMaterial({
+          map: micro.map, bumpMap: micro.bumpMap, bumpScale: 0.03,
+          roughnessMap: micro.roughnessMap, roughness: 0.88, metalness: 0.04,
+          alphaMap: createSoftRadialAlpha(THREE), transparent: true, depthWrite: false, opacity: 0.14, fog: false
+        });
+        groundDetailMesh = new THREE.Mesh(new THREE.PlaneGeometry(18, 18), groundDetailMat);
+        groundDetailMesh.rotation.x = -Math.PI / 2;
+        groundDetailMesh.position.y = 0.0012;
+        groundDetailMesh.renderOrder = -4;
+        groundDetailMesh.visible = false;
+        scene.add(groundDetailMesh);
+
+        shadowPlane = new THREE.Mesh(
+          new THREE.PlaneGeometry(45, 45),
+          new THREE.ShadowMaterial({ opacity: 0.44, transparent: true, depthWrite: false, fog: false })
+        );
+        shadowPlane.rotation.x = -Math.PI / 2;
+        shadowPlane.position.y = 0.002;
+        shadowPlane.renderOrder = -3;
+        shadowPlane.receiveShadow = true;
+        shadowPlane.visible = false;
+        scene.add(shadowPlane);
+
+        aoCanvas = document.createElement("canvas"); aoCanvas.width = aoCanvas.height = 512;
+        aoTexture = new THREE.CanvasTexture(aoCanvas);
+        aoPlane = new THREE.Mesh(
+          new THREE.PlaneGeometry(1, 1),
+          new THREE.MeshBasicMaterial({ map: aoTexture, transparent: true, depthWrite: false, opacity: 0.74, fog: false })
+        );
+        aoPlane.rotation.x = -Math.PI / 2;
+        aoPlane.position.y = 0.003;
+        aoPlane.renderOrder = -2;
+        aoPlane.visible = false;
+        scene.add(aoPlane);
+
+        var origBefore = planarReflector.onBeforeRender;
+        planarReflector.onBeforeRender = function (rArg, sArg, cArg) {
+          var gV = groundDetailMesh.visible, sV = shadowPlane.visible, aV = aoPlane.visible;
+          groundDetailMesh.visible = false; shadowPlane.visible = false; aoPlane.visible = false;
+          origBefore.call(this, rArg, sArg, cArg);
+          groundDetailMesh.visible = gV; shadowPlane.visible = sV; aoPlane.visible = aV;
+        };
+
+        syncGroundPatchScale();
+        bakeVehicleContactAO();
+        onResize3d();
+      }).catch(function (e) { panoInitP = null; throw e; });
+      return panoInitP;
+    }
+
+    function syncGroundPatchScale() {
+      if (!groundDetailMesh || !sun) return;
+      var r = Math.max(4, modelRadius || 4.8);
+      var patchScale = Math.max(1, r / 4.8);
+      groundDetailMesh.scale.setScalar(patchScale);
+      planarReflector.scale.setScalar(patchScale);
+      shadowPlane.scale.setScalar(Math.max(1, r / 5));
+      var shBox = r * 1.45;
+      sun.shadow.camera.left = -shBox; sun.shadow.camera.right = shBox;
+      sun.shadow.camera.top = shBox; sun.shadow.camera.bottom = -shBox;
+      sun.shadow.camera.near = 0.2; sun.shadow.camera.far = r * 9;
+      sun.shadow.camera.updateProjectionMatrix();
+    }
+
+    function estimateHDRISunDirection(tex) {
+      var THREE = T.THREE, img = tex && tex.image;
+      if (!img || !img.data || !img.width || !img.height) return new THREE.Vector3(0.55, 0.72, 0.42).normalize();
+      var w = img.width, h = img.height, dt = img.data;
+      var isHalf = tex.type === THREE.HalfFloatType;
+      var maxY = Math.floor(h * 0.46), bestLum = -1, bestX = Math.floor(w * 0.25), bestY = Math.floor(h * 0.22);
+      var step = Math.max(2, Math.floor(w / 256));
+      for (var y = 4; y < maxY; y += step) {
+        var sinW = Math.sin((y / h) * Math.PI);
+        for (var x = 0; x < w; x += step) {
+          var idx = (y * w + x) * 4;
+          var r = isHalf ? THREE.DataUtils.fromHalfFloat(dt[idx]) : dt[idx];
+          var gg = isHalf ? THREE.DataUtils.fromHalfFloat(dt[idx + 1]) : dt[idx + 1];
+          var b = isHalf ? THREE.DataUtils.fromHalfFloat(dt[idx + 2]) : dt[idx + 2];
+          var lum = (r * 0.299 + gg * 0.587 + b * 0.114) * (0.5 + 0.5 * sinW);
+          if (lum > bestLum) { bestLum = lum; bestX = x; bestY = y; }
+        }
+      }
+      var u = bestX / w;
+      var theta = Math.max(0.22, Math.min(Math.PI * 0.42, (bestY / h) * Math.PI));
+      var phi = u * Math.PI * 2;
+      return new THREE.Vector3(-Math.cos(phi) * Math.sin(theta), Math.cos(theta), -Math.sin(phi) * Math.sin(theta)).normalize();
+    }
+
+    function syncPanoramaRotationAndSun() {
+      if (!T || !sun) return;
+      var THREE = T.THREE;
+      var rotRad = (parseFloat(panoRotEl.value) || 0) * Math.PI / 180;
+      if (groundedSkybox) groundedSkybox.rotation.y = rotRad;
+      if (panoActive && scene.environmentRotation) scene.environmentRotation.y = rotRad;
+      if (panoActive && scene.backgroundRotation) scene.backgroundRotation.y = rotRad;
+
+      var r = Math.max(4, modelRadius || 5);
+      var sunDir = sunBaseVec.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), panoActive ? rotRad : 0);
+      sunDir.y = Math.max(0.32, sunDir.y);
+      sunDir.normalize();
+
+      var target = curM ? modelCenter : new THREE.Vector3(0, 0.7, 0);
+      sun.position.copy(target).addScaledVector(sunDir, r * 3.2);
+      sun.target.position.copy(target);
+      sun.target.updateMatrixWorld();
+
+      if (rimLight) {
+        rimLight.position.set(target.x - sunDir.x * r * 2.4, target.y + r * 1.25, target.z - sunDir.z * r * 2.4);
+        rimLight.target.position.copy(target);
+        rimLight.target.updateMatrixWorld();
+      }
+    }
+
+    function rebuildGroundedSkybox() {
+      if (!P || !T) return;
+      if (groundedSkybox) {
+        scene.remove(groundedSkybox);
+        groundedSkybox.geometry.dispose();
+        groundedSkybox.material.dispose();
+        groundedSkybox = null;
+      }
+      if (!panoActive || !activeEnvTex) return;
+      var THREE = T.THREE;
+      var scaleMul = parseFloat(skyScaleEl.value) || 1.0;
+      var baseR = Math.max(4.0, Math.min(16, modelRadius || 4.8));
+      var skyHeight = THREE.MathUtils.clamp(baseR * 0.84, 3.8, 12.0) * scaleMul;
+      var skyRadius = Math.max(85, skyHeight * 18, baseR * 16);
+
+      groundedSkybox = new P.GroundedSkybox(activeEnvTex, skyHeight, skyRadius, 128);
+      groundedSkybox.position.y = skyHeight - 0.005;
+      groundedSkybox.renderOrder = -10;
+      groundedSkybox.material.fog = false;
+      groundedSkybox.material.onBeforeCompile = function (shader) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <map_fragment>",
+          "#include <map_fragment>\ndiffuseColor.rgb = min(diffuseColor.rgb, vec3(3.2));"
+        );
+      };
+      scene.add(groundedSkybox);
+      syncPanoramaRotationAndSun();
+    }
+
+    function updatePipelineControls() {
+      if (!renderer || !T) return;
+      var THREE = T.THREE;
+
+      if (!panoActive) {
+        if (groundedSkybox) groundedSkybox.visible = false;
+        if (planarReflector) planarReflector.visible = false;
+        if (groundDetailMesh) groundDetailMesh.visible = false;
+        if (shadowPlane) shadowPlane.visible = false;
+        if (aoPlane) aoPlane.visible = false;
+        if (rimLight) rimLight.visible = false;
+        renderer.shadowMap.enabled = false;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.0;
+        scene.background = null;
+        scene.fog = null;
+        scene.environment = defaultEnvTex;
+        if (scene.environmentRotation) scene.environmentRotation.y = 0;
+        controls.maxPolarAngle = Math.PI;
+        return;
+      }
+
+      controls.maxPolarAngle = Math.PI * 0.488;
+      if (groundedSkybox) groundedSkybox.visible = true;
+      scene.background = new THREE.Color(0x9fb6cc);
+
+      var refl = parseFloat(reflEl.value) || 0;
+      if (planarReflector) {
+        planarReflector.visible = refl > 0.005;
+        planarReflector.material.uniforms.uOpacity.value = refl;
+      }
+      if (groundDetailMat && groundDetailMesh) {
+        groundDetailMat.bumpScale = parseFloat(bumpEl.value) || 0;
+        var isAsphalt = (currentSceneKey === "parkiran" || currentSceneKey === "sawah" || currentSceneKey === "custom");
+        groundDetailMesh.visible = isAsphalt && groundDetailMat.bumpScale > 0.001;
+      }
+      if (bloomPass) {
+        bloomPass.strength = parseFloat(bloomEl.value) || 0;
+        bloomPass.enabled = bloomPass.strength > 0.005;
+      }
+
+      var shOn = chkShadow.checked;
+      renderer.shadowMap.enabled = shOn;
+      if (shadowPlane) shadowPlane.visible = shOn;
+      if (aoPlane) aoPlane.visible = !!curM && chkAO.checked;
+      if (rimLight) rimLight.visible = chkRim.checked;
+
+      var sssOn = chkSSS.checked;
+      if (curM && curM.userData && Array.isArray(curM.userData.allMaterials)) {
+        curM.userData.allMaterials.forEach(function (m) {
+          if (m && m.isMeshPhysicalMaterial && m._baseSheen !== undefined) {
+            m.sheen = sssOn ? m._baseSheen : 0;
+          }
+        });
+      }
+
+      renderer.toneMapping = chkACES.checked ? THREE.ACESFilmicToneMapping : THREE.NeutralToneMapping;
+      renderer.toneMappingExposure = parseFloat(exposureEl.value) || 0.98;
+
+      var dens = (parseFloat(fogEl.value) || 0) * Math.min(1, 5.5 / Math.max(4, modelRadius || 5.5));
+      if (dens > 0.0001) {
+        var preset = HDRI_PRESETS[currentSceneKey] || HDRI_PRESETS.parkiran;
+        scene.fog = new THREE.FogExp2(preset.fogHex, dens);
+      } else {
+        scene.fog = null;
+      }
+    }
+
+    function createCleanFallbackEquirect(THREE) {
+      var W = 512, H = 256, hor = Math.floor(H * 0.5);
+      var c = document.createElement("canvas"); c.width = W; c.height = H;
+      var g = c.getContext("2d");
+      var sky = g.createLinearGradient(0, 0, 0, hor);
+      sky.addColorStop(0, "#2a5f9e"); sky.addColorStop(0.65, "#7aaad8"); sky.addColorStop(1, "#d7e6f2");
+      g.fillStyle = sky; g.fillRect(0, 0, W, hor + 2);
+      var gnd = g.createLinearGradient(0, hor, 0, H);
+      gnd.addColorStop(0, "#78828c"); gnd.addColorStop(0.18, "#555d66"); gnd.addColorStop(1, "#3b4148");
+      g.fillStyle = gnd; g.fillRect(0, hor, W, H - hor);
+      var t = new THREE.CanvasTexture(c);
+      t.mapping = THREE.EquirectangularReflectionMapping;
+      t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    }
+
+    function loadEnvironmentPreset(sceneKey) {
+      currentSceneKey = sceneKey || currentSceneKey;
+      var token = ++envLoadToken;
+      return ensurePanoPipeline().then(function () {
+        if (token !== envLoadToken) return;
+        var THREE = T.THREE;
+
+        if (currentSceneKey === "custom" && customEnvEntry) {
+          activeEnvTex = customEnvEntry.tex;
+          scene.environment = customEnvEntry.pmremRT.texture;
+          sunBaseVec.copy(customEnvEntry.sunVec);
+          rebuildGroundedSkybox();
+          updatePipelineControls();
+          setBadge("");
+          return;
+        }
+
+        var preset = HDRI_PRESETS[currentSceneKey] || HDRI_PRESETS.parkiran;
+        var quality = hdriQualityEl.value || "1k";
+        var cacheKey = preset.slug + "_" + quality;
+
+        if (hdriCache.has(cacheKey)) {
+          var entry = hdriCache.get(cacheKey);
+          activeEnvTex = entry.tex;
+          scene.environment = entry.pmremRT.texture;
+          sunBaseVec.copy(entry.sunVec);
+          rebuildGroundedSkybox();
+          updatePipelineControls();
+          setBadge("");
+          return;
+        }
+
+        if (!activeEnvTex) {
+          var fb = createCleanFallbackEquirect(THREE);
+          activeEnvTex = fb;
+          scene.environment = pmrem.fromEquirectangular(fb).texture;
+          rebuildGroundedSkybox();
+          updatePipelineControls();
+        }
+
+        var url = "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/" + quality + "/" + preset.slug + "_" + quality + ".hdr";
+        setBadge("Memuat panorama " + preset.label + " (" + quality.toUpperCase() + ")...");
+
+        rgbeLoader.load(
+          url,
+          function (hdrTex) {
+            hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+            var pmremRT = pmrem.fromEquirectangular(hdrTex);
+            var sunVec = estimateHDRISunDirection(hdrTex);
+            hdriCache.set(cacheKey, { tex: hdrTex, pmremRT: pmremRT, sunVec: sunVec });
+            if (token !== envLoadToken || !panoActive) return;
+            activeEnvTex = hdrTex;
+            scene.environment = pmremRT.texture;
+            sunBaseVec.copy(sunVec);
+            rebuildGroundedSkybox();
+            updatePipelineControls();
+            setBadge("");
+          },
+          function (xhr) {
+            if (token !== envLoadToken || !panoActive) return;
+            if (xhr && xhr.total > 0) {
+              var pct = Math.min(99, Math.round((xhr.loaded / xhr.total) * 100));
+              setBadge("Memuat panorama " + preset.label + "... " + pct + "%");
+            }
+          },
+          function () {
+            if (token !== envLoadToken) return;
+            setBadge("Gagal memuat HDRI online (gunakan upload HDRI lokal)");
+            setTimeout(function () { setBadge(""); }, 3500);
+          }
+        );
+      });
+    }
+
+    function setCameraAngle(angleKey) {
+      activeAngle = angleKey || activeAngle;
+      mount.querySelectorAll(".sr-gd-btn[data-angle]").forEach(function (b) {
+        b.classList.toggle("active", b.getAttribute("data-angle") === activeAngle);
+      });
+      if (!curM || !camera || !controls) return;
+      var style = shotStyleEl.value;
+      var offDeg = parseFloat(frontOffsetEl.value) || 0;
+      var mapShowcase = { front: 34, back: 214, right: 112, left: -68 };
+      var mapOrtho = { front: 0, back: 180, right: 90, left: -90 };
+      var baseDeg = (style === "showcase" ? mapShowcase : mapOrtho)[activeAngle] || 34;
+      var az = (baseDeg + offDeg) * Math.PI / 180;
+      var distFactor = parseFloat(camDistEl.value) || 1.06;
+      var heightFactor = parseFloat(camHeightEl.value) || 0.30;
+      var dist = modelRadius * 1.38 * distFactor;
+      camera.position.set(
+        modelCenter.x + Math.sin(az) * dist,
+        Math.max(0.45, modelCenter.y * 0.75 + modelRadius * heightFactor),
+        modelCenter.z + Math.cos(az) * dist
+      );
+      controls.target.set(modelCenter.x, modelCenter.y * 0.85, modelCenter.z);
+      var prevDamp = controls.enableDamping;
+      controls.enableDamping = false;
+      controls.update();
+      controls.enableDamping = prevDamp;
     }
 
     function fitModel(root) {
       if (curM) scene.remove(curM);
       curM = root; scene.add(root);
-      var box = new T.THREE.Box3().setFromObject(root), sz = box.getSize(new T.THREE.Vector3()), ct = box.getCenter(new T.THREE.Vector3());
-      root.position.y -= box.min.y; root.position.x -= ct.x; root.position.z -= ct.z;
-      var r = Math.max(sz.x, sz.y, sz.z) || 1;
-      camera.near = Math.max(r / 150, 0.15);
-      camera.far = Math.max(r * 20, 120);
+      var aligned = cleanAndAlignModel(T.THREE, root);
+      modelBox = aligned.box;
+      modelCenter = aligned.center;
+      modelBaseY = aligned.baseY;
+      modelRadius = Math.max(aligned.size.x, aligned.size.y, aligned.size.z) || 4.5;
+      groundOffsetEl.value = "0.00";
+
+      camera.near = Math.max(modelRadius / 500, 0.04);
+      camera.far = Math.max(modelRadius * 180, 1200);
       camera.updateProjectionMatrix();
-      camera.position.set(r * 1.1, r * 0.55, r * 1.25); controls.target.set(0, sz.y * 0.4, 0); controls.update();
-      sun.position.set(r * 1.4, r * 2.5, r * 1.1);
+      controls.minDistance = modelRadius * 0.28;
+      controls.maxDistance = modelRadius * 14;
+
+      setCameraAngle(activeAngle);
+      syncGroundPatchScale();
+      bakeVehicleContactAO();
+      if (panoActive) {
+        rebuildGroundedSkybox();
+        updatePipelineControls();
+      } else {
+        syncPanoramaRotationAndSun();
+      }
+    }
+
+    function applyCurrentLiveryOpts() {
+      if (!curM || !livTex || !T) return;
+      applyLiveryToModel(T.THREE, curM, livTex, isBussid, {
+        includeGlass: chkLivGlass.checked,
+        flipV: chkFlipV.checked
+      });
     }
 
     function show3d(force) {
       var m = curMod(), lv = curLivs()[livIdx], id = ++runId;
       if (!m.modelUrl) { showMsg("URL model 3D belum diisi.", true); return; }
-      showMsg("Memuat preview 3D...");
+      showMsg("Memuat engine 3D...");
       ensureRenderer().then(function () {
         if (id !== runId) return;
         if (curM && loadedUrl === m.modelUrl && !force) {
           if (sizeByUrl[m.modelUrl]) syncSize(sizeByUrl[m.modelUrl]);
           return;
         }
-        return fetchBuf(m.modelUrl, { cache: force ? "no-store" : "default" }).then(function (buf) {
+        return fetchBuf(m.modelUrl, { cache: force ? "no-store" : "default" }, function (loaded, total) {
+          if (id !== runId) return;
+          if (total > 0 && !sizeByUrl[m.modelUrl]) {
+            sizeByUrl[m.modelUrl] = total;
+            syncSize(total);
+          }
+          var pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null;
+          showMsg(formatProgressMsg("Mengunduh model...", loaded, total), false, pct);
+        }).then(function (buf) {
           if (id !== runId) return;
           sizeByUrl[m.modelUrl] = buf.byteLength;
           syncSize(buf.byteLength);
-          var u = new Uint8Array(buf, 0, Math.min(4, buf.byteLength));
-          var isGlb = String.fromCharCode(u[0], u[1], u[2], u[3]) === "glTF";
-          isBussid = !isGlb;
-          loadedUrl = m.modelUrl;
-          if (isGlb) {
-            return new T.GLTFLoader().parseAsync(buf, "").then(function (g) {
-              if (id !== runId) return;
-              fitModel(g.scene);
-            });
-          }
-          fitModel(buildBussidGroup(T.THREE, buf));
+          showMsg("Memproses model 3D...", false, 100);
+          return new Promise(function (resolve) { setTimeout(resolve, 20); }).then(function () {
+            if (id !== runId) return;
+            var u = new Uint8Array(buf, 0, Math.min(4, buf.byteLength));
+            var isGlb = String.fromCharCode(u[0], u[1], u[2], u[3]) === "glTF";
+            isBussid = !isGlb;
+            loadedUrl = m.modelUrl;
+            if (isGlb) {
+              return new T.GLTFLoader().parseAsync(buf, "").then(function (g) {
+                if (id !== runId) return;
+                g.scene.traverse(function (o) {
+                  if (o.isMesh) { sanitizeGeometry(o.geometry); o.castShadow = true; o.receiveShadow = true; }
+                });
+                fitModel(g.scene);
+              });
+            }
+            fitModel(buildBussidGroup(T.THREE, buf));
+          });
         });
       }).then(function () {
         if (id !== runId) return;
+        var livOpts = { includeGlass: chkLivGlass.checked, flipV: chkFlipV.checked };
         if (customLiv && customLiv.url) {
+          showMsg("Memasang livery...");
           return fetchImageTexture(T.THREE, customLiv.url, !!customLiv.isBlob).then(function (tex) {
             if (id !== runId) return;
-            applyLiveryToModel(T.THREE, curM, tex, isBussid);
+            applyLiveryToModel(T.THREE, curM, tex, isBussid, livOpts);
             if (livTex && livTex !== tex) livTex.dispose();
             livTex = tex;
           });
         }
         if (useLivery && lv && lv.img) {
+          showMsg("Memasang livery...");
           return fetchImageTexture(T.THREE, lv.img, false).then(function (tex) {
             if (id !== runId) return;
-            applyLiveryToModel(T.THREE, curM, tex, isBussid);
+            applyLiveryToModel(T.THREE, curM, tex, isBussid, livOpts);
             if (livTex && livTex !== tex) livTex.dispose();
             livTex = tex;
           });
         }
+        if (livTex) { livTex.dispose(); livTex = null; }
         restoreDefaultLivery(curM);
       }).then(function () {
         if (id !== runId) return;
         stageReady = true;
         preview.classList.add("sts3d-ready");
         stage.classList.add("show");
-        renderer.setSize(stage.clientWidth || 320, stage.clientHeight || 320, false);
-        camera.aspect = (stage.clientWidth || 320) / (stage.clientHeight || 320); camera.updateProjectionMatrix();
-        renderer.setAnimationLoop(function () { controls.update(); renderer.render(scene, camera); });
+        onResize3d();
+        renderer.setAnimationLoop(renderFrame);
         hideMsg();
       }).catch(function (err) {
         if (id === runId) showMsg("Gagal memuat 3D: " + err.message, true);
       });
     }
+
+    function activatePanorama(enable, sceneKey) {
+      panoActive = !!enable;
+      if (!mode3d && panoActive) mode3d = true;
+      updateUI();
+      if (!panoActive) {
+        setBadge("");
+        updatePipelineControls();
+        return;
+      }
+      if (!stageReady) show3d();
+      setBadge("Menyiapkan Panorama 360\u00b0...");
+      loadEnvironmentPreset(sceneKey || currentSceneKey).catch(function (err) {
+        setBadge("Gagal memuat panorama: " + err.message);
+        setTimeout(function () { setBadge(""); }, 3500);
+      });
+    }
+
+    // --- EVENT WIRING ---
+    panoToggleBtn.addEventListener("click", function () {
+      activatePanorama(!panoActive);
+    });
+
+    gearBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      gearOpen = !gearOpen;
+      gearDrawer.classList.toggle("open", gearOpen);
+      gearBtn.classList.toggle("active", gearOpen);
+    });
+    gearClose.addEventListener("click", function (e) {
+      e.stopPropagation();
+      gearOpen = false;
+      gearDrawer.classList.remove("open");
+      gearBtn.classList.remove("active");
+    });
+    gearDrawer.addEventListener("click", function (e) { e.stopPropagation(); });
+    document.addEventListener("click", function (e) {
+      if (gearOpen && !preview.contains(e.target)) {
+        gearOpen = false;
+        gearDrawer.classList.remove("open");
+        gearBtn.classList.remove("active");
+      }
+    });
+
+    mount.querySelectorAll(".sr-gd-btn[data-scene]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        mount.querySelectorAll(".sr-gd-btn[data-scene]").forEach(function (b) { b.classList.toggle("active", b === btn); });
+        var sc = btn.getAttribute("data-scene");
+        var preset = HDRI_PRESETS[sc];
+        if (preset) panoRotEl.value = String(preset.baseRot);
+        activatePanorama(true, sc);
+      });
+    });
+
+    hdriQualityEl.addEventListener("change", function () {
+      if (panoActive && currentSceneKey !== "custom") loadEnvironmentPreset(currentSceneKey);
+    });
+
+    customPanoIn.addEventListener("change", function () {
+      var f = customPanoIn.files && customPanoIn.files[0];
+      customPanoIn.value = "";
+      if (!f) return;
+      panoActive = true;
+      if (!mode3d) mode3d = true;
+      updateUI();
+      if (!stageReady) show3d();
+      setBadge("Memuat panorama kustom " + f.name + "...");
+      ensurePanoPipeline().then(function () {
+        var THREE = T.THREE;
+        var u = URL.createObjectURL(f);
+        if (/\.hdr$/i.test(f.name)) {
+          rgbeLoader.load(u, function (hdrTex) {
+            URL.revokeObjectURL(u);
+            hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+            if (customEnvEntry) { customEnvEntry.tex.dispose(); customEnvEntry.pmremRT.dispose(); }
+            customEnvEntry = { tex: hdrTex, pmremRT: pmrem.fromEquirectangular(hdrTex), sunVec: estimateHDRISunDirection(hdrTex) };
+            mount.querySelectorAll(".sr-gd-btn[data-scene]").forEach(function (b) { b.classList.remove("active"); });
+            loadEnvironmentPreset("custom");
+          }, undefined, function () { URL.revokeObjectURL(u); setBadge("Gagal membaca file .hdr"); });
+        } else {
+          new THREE.TextureLoader().load(u, function (tex) {
+            URL.revokeObjectURL(u);
+            tex.mapping = THREE.EquirectangularReflectionMapping;
+            tex.colorSpace = THREE.SRGBColorSpace;
+            if (customEnvEntry) { customEnvEntry.tex.dispose(); customEnvEntry.pmremRT.dispose(); }
+            customEnvEntry = { tex: tex, pmremRT: pmrem.fromEquirectangular(tex), sunVec: new THREE.Vector3(0.5, 0.72, 0.45).normalize() };
+            mount.querySelectorAll(".sr-gd-btn[data-scene]").forEach(function (b) { b.classList.remove("active"); });
+            loadEnvironmentPreset("custom");
+          }, undefined, function () { URL.revokeObjectURL(u); setBadge("Gagal membaca gambar panorama"); });
+        }
+      });
+    });
+
+    panoRotEl.addEventListener("input", syncPanoramaRotationAndSun);
+    skyScaleEl.addEventListener("input", function () { if (panoActive) rebuildGroundedSkybox(); });
+    groundOffsetEl.addEventListener("input", function () {
+      if (!curM) return;
+      curM.position.y = modelBaseY + (parseFloat(groundOffsetEl.value) || 0);
+      curM.updateMatrixWorld(true);
+    });
+
+    [exposureEl, reflEl, bloomEl, fogEl, bumpEl, chkShadow, chkAO, chkRim, chkSSS, chkACES].forEach(function (ctrlEl) {
+      ctrlEl.addEventListener("input", updatePipelineControls);
+      ctrlEl.addEventListener("change", updatePipelineControls);
+    });
+
+    chkFlipV.addEventListener("change", function () {
+      var f = chkFlipV.checked;
+      if (curM && curM.userData && curM.userData.texCache) {
+        curM.userData.texCache.forEach(function (t) {
+          if (t) { t.repeat.y = f ? -1 : 1; t.offset.y = f ? 1 : 0; }
+        });
+      }
+      applyCurrentLiveryOpts();
+    });
+
+    chkLivGlass.addEventListener("change", applyCurrentLiveryOpts);
+
+    mount.querySelectorAll(".sr-gd-btn[data-angle]").forEach(function (b) {
+      b.addEventListener("click", function () { setCameraAngle(b.getAttribute("data-angle")); });
+    });
+    [shotStyleEl, frontOffsetEl, camDistEl, camHeightEl].forEach(function (el) {
+      el.addEventListener("input", function () { setCameraAngle(activeAngle); });
+      el.addEventListener("change", function () { setCameraAngle(activeAngle); });
+    });
+
+    // Fullsize toggle
+    function syncFullsize(isFull) {
+      preview.classList.toggle("sr-is-full", isFull);
+      document.body.classList.toggle("sr-full-lock", isFull);
+      fullBtn.classList.toggle("active", isFull);
+      requestAnimationFrame(onResize3d);
+    }
+    fullBtn.addEventListener("click", function () {
+      var inNative = document.fullscreenElement === preview;
+      var inCss = preview.classList.contains("sr-is-full");
+      if (inNative || inCss) {
+        if (inNative && document.exitFullscreen) document.exitFullscreen().catch(function () {});
+        syncFullsize(false);
+      } else {
+        syncFullsize(true);
+        if (preview.requestFullscreen) preview.requestFullscreen().catch(function () {});
+      }
+    });
+    document.addEventListener("fullscreenchange", function () {
+      if (!document.fullscreenElement && preview.classList.contains("sr-is-full")) syncFullsize(false);
+    });
 
     function switchMod(delta) {
       if (mods.length <= 1) return;
@@ -1581,6 +2748,7 @@
           updateUI();
         }
         if (curM && loadedUrl === curMod().modelUrl && !useLivery) {
+          if (livTex) { livTex.dispose(); livTex = null; }
           restoreDefaultLivery(curM);
           hideMsg();
         } else {
@@ -1654,7 +2822,6 @@
     updateUI();
     syncAuthor();
 
-    // Tunda auto-load 3D sampai elemen terlihat di layar + browser idle (agar LCP tidak terganggu)
     if (mode3d) {
       var triggerAuto3d = function () {
         var run = function () { if (mode3d) show3d(); };
