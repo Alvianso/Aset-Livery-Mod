@@ -70,41 +70,54 @@
   function fetchBuf(u, opt, onProgress) {
     var o = { mode: "cors", credentials: "omit" };
     if (opt) for (var k in opt) o[k] = opt[k];
-    return fetch(u, o).then(function (r) {
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      if (typeof onProgress !== "function" || !r.body || !r.body.getReader) {
-        return r.arrayBuffer();
-      }
-      var total = parseInt(r.headers.get("content-length"), 10) || 0;
-      var reader = r.body.getReader();
-      var chunks = [];
-      var loaded = 0;
-      var lastTick = 0;
-      onProgress(0, total);
-      function pump() {
-        return reader.read().then(function (res) {
-          if (res.done) {
-            onProgress(loaded, total || loaded);
-            var out = new Uint8Array(loaded);
-            var off = 0;
-            for (var i = 0; i < chunks.length; i++) {
-              out.set(chunks[i], off);
-              off += chunks[i].byteLength;
+    var maxTries = (opt && opt._retries !== undefined) ? opt._retries : 1;
+    delete o._retries;
+
+    function attempt(tryNum) {
+      return fetch(u, o).then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        if (typeof onProgress !== "function" || !r.body || !r.body.getReader) {
+          return r.arrayBuffer();
+        }
+        var total = parseInt(r.headers.get("content-length"), 10) || 0;
+        var reader = r.body.getReader();
+        var chunks = [];
+        var loaded = 0;
+        var lastTick = 0;
+        onProgress(0, total);
+        function pump() {
+          return reader.read().then(function (res) {
+            if (res.done) {
+              onProgress(loaded, total || loaded);
+              var out = new Uint8Array(loaded);
+              var off = 0;
+              for (var i = 0; i < chunks.length; i++) {
+                out.set(chunks[i], off);
+                off += chunks[i].byteLength;
+              }
+              return out.buffer;
             }
-            return out.buffer;
-          }
-          chunks.push(res.value);
-          loaded += res.value.byteLength;
-          var now = Date.now();
-          if (now - lastTick >= 60) {
-            lastTick = now;
-            onProgress(loaded, total);
-          }
-          return pump();
-        });
-      }
-      return pump();
-    });
+            chunks.push(res.value);
+            loaded += res.value.byteLength;
+            var now = Date.now();
+            if (now - lastTick >= 60) {
+              lastTick = now;
+              onProgress(loaded, total);
+            }
+            return pump();
+          });
+        }
+        return pump();
+      }).catch(function (err) {
+        if (tryNum < maxTries) {
+          return new Promise(function (resolve) { setTimeout(resolve, 1000); }).then(function () {
+            return attempt(tryNum + 1);
+          });
+        }
+        throw err;
+      });
+    }
+    return attempt(0);
   }
 
   function fetchImageTexture(THREE, url, isLocalBlob) {
@@ -130,16 +143,18 @@
       });
   }
 
-  // Shared lazy Three.js module cache (diunduh 1x saja per halaman)
+  // Shared lazy Three.js module cache (diunduh 1x saja per halaman; cache-bust otomatis jika sebelumnya gagal)
   var threeLibPromise = null;
+  var threeRetryCount = 0;
   function loadThreeModules() {
     if (threeLibPromise) return threeLibPromise;
     var base = THREE_CDN_BASE;
+    var q = threeRetryCount > 0 ? ("?r=" + threeRetryCount) : "";
     threeLibPromise = Promise.all([
-      import(base),
-      import(base + "/examples/jsm/controls/OrbitControls.js"),
-      import(base + "/examples/jsm/loaders/GLTFLoader.js"),
-      import(base + "/examples/jsm/environments/RoomEnvironment.js")
+      import(base + q),
+      import(base + "/examples/jsm/controls/OrbitControls.js" + q),
+      import(base + "/examples/jsm/loaders/GLTFLoader.js" + q),
+      import(base + "/examples/jsm/environments/RoomEnvironment.js" + q)
     ]).then(function (m) {
       return {
         THREE: m[0],
@@ -149,6 +164,7 @@
       };
     }).catch(function (e) {
       threeLibPromise = null;
+      threeRetryCount++;
       throw e;
     });
     return threeLibPromise;
@@ -156,18 +172,20 @@
 
   // Lazy-loaded Panorama HDRI + 11-Stage PBR addons (hanya diunduh saat Panorama diaktifkan)
   var threePanoPromise = null;
+  var panoRetryCount = 0;
   function loadThreePanoModules() {
     if (threePanoPromise) return threePanoPromise;
     var base = THREE_CDN_BASE;
+    var q = panoRetryCount > 0 ? ("?r=" + panoRetryCount) : "";
     threePanoPromise = Promise.all([
       loadThreeModules(),
-      import(base + "/examples/jsm/loaders/RGBELoader.js"),
-      import(base + "/examples/jsm/objects/GroundedSkybox.js"),
-      import(base + "/examples/jsm/objects/Reflector.js"),
-      import(base + "/examples/jsm/postprocessing/EffectComposer.js"),
-      import(base + "/examples/jsm/postprocessing/RenderPass.js"),
-      import(base + "/examples/jsm/postprocessing/UnrealBloomPass.js"),
-      import(base + "/examples/jsm/postprocessing/OutputPass.js")
+      import(base + "/examples/jsm/loaders/RGBELoader.js" + q),
+      import(base + "/examples/jsm/objects/GroundedSkybox.js" + q),
+      import(base + "/examples/jsm/objects/Reflector.js" + q),
+      import(base + "/examples/jsm/postprocessing/EffectComposer.js" + q),
+      import(base + "/examples/jsm/postprocessing/RenderPass.js" + q),
+      import(base + "/examples/jsm/postprocessing/UnrealBloomPass.js" + q),
+      import(base + "/examples/jsm/postprocessing/OutputPass.js" + q)
     ]).then(function (m) {
       return {
         THREE: m[0].THREE,
@@ -181,6 +199,7 @@
       };
     }).catch(function (e) {
       threePanoPromise = null;
+      panoRetryCount++;
       throw e;
     });
     return threePanoPromise;
@@ -1863,6 +1882,9 @@
         ".sr-card .sr-poster-3d.show{display:block;}" +
         ".sr-card .sts3d-stage{z-index:5;opacity:0;transition:opacity .35s ease;}" +
         ".sr-card .sts3d-stage.show{opacity:1;}" +
+        ".sr-card .sts3d-msg{z-index:28 !important;pointer-events:auto;}" +
+        ".sr-card .sts3d-msg.hide{display:none !important;pointer-events:none;}" +
+        ".sr-card .sts3d-msg-rl{pointer-events:auto;cursor:pointer;}" +
         ".sr-card .sts3d-hint{left:50%;transform:translateX(-50%);bottom:10px;max-width:calc(100% - 170px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}" +
         ".sr-card .sr-fs-btn{position:absolute;bottom:10px;left:10px;z-index:26;width:28px;height:28px;padding:0;border-radius:6px;border:1px solid rgba(148,163,184,.4);background:rgba(15,23,42,.82);backdrop-filter:blur(6px);color:#f1f5f9;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:border-color .15s,background .15s;}" +
         ".sr-card .sr-fs-btn:hover,.sr-card .sr-fs-btn.active{border-color:#38bdf8;background:rgba(12,74,110,.92);color:#fff;}" +
@@ -2158,6 +2180,31 @@
       if (!bytes || isNaN(bytes)) return;
       var txt = formatBytes(bytes);
       document.querySelectorAll('[data-sync="size"]').forEach(function (el) { el.textContent = txt; });
+    }
+
+    // Ambil ukuran file lewat HTTP HEAD saja (tanpa download body file mod!)
+    function prefetchSize(url) {
+      if (!url) return;
+      if (sizeByUrl[url]) { syncSize(sizeByUrl[url]); return; }
+      fetch(url, { method: "HEAD", mode: "cors", credentials: "omit" })
+        .then(function (r) {
+          if (!r.ok) return;
+          var len = parseInt(r.headers.get("content-length"), 10);
+          if (len > 0) {
+            sizeByUrl[url] = len;
+            if (curMod() && curMod().modelUrl === url) syncSize(len);
+          }
+        })
+        .catch(function () {});
+    }
+
+    function syncModCount() {
+      var totalMods = mods.length;
+      var modRow = document.querySelector('[data-sync-row="mod"]');
+      if (modRow) modRow.style.display = totalMods > 0 ? "" : "none";
+      document.querySelectorAll('[data-sync="modCount"]').forEach(function (el) {
+        el.textContent = el.tagName === "TD" ? totalMods + " Mod" : String(totalMods);
+      });
     }
 
     function syncLiveryCount() {
@@ -2918,9 +2965,10 @@
     function show3d(force) {
       var m = curMod(), lv = curLivs()[livIdx], id = ++runId;
       if (!m.modelUrl) { showMsg("URL model 3D belum diisi.", true); return Promise.resolve(); }
+      if (force) loadedUrl = "";
       isLoading3d = true;
       updateUI();
-      showMsg("Memuat engine 3D...");
+      showMsg(force ? "Memuat ulang engine 3D..." : "Memuat engine 3D...");
       var panoWaitP = Promise.resolve();
       return ensureRenderer().then(function () {
         if (id !== runId) return;
@@ -2931,7 +2979,7 @@
           if (sizeByUrl[m.modelUrl]) syncSize(sizeByUrl[m.modelUrl]);
           return;
         }
-        return fetchBuf(m.modelUrl, { cache: force ? "no-store" : "default" }, function (loaded, total) {
+        return fetchBuf(m.modelUrl, { cache: "default", _retries: 1 }, function (loaded, total) {
           if (id !== runId) return;
           if (total > 0 && !sizeByUrl[m.modelUrl]) {
             sizeByUrl[m.modelUrl] = total;
@@ -2949,7 +2997,6 @@
             var u = new Uint8Array(buf, 0, Math.min(4, buf.byteLength));
             var isGlb = String.fromCharCode(u[0], u[1], u[2], u[3]) === "glTF";
             isBussid = !isGlb;
-            loadedUrl = m.modelUrl;
             if (isGlb) {
               return new T.GLTFLoader().parseAsync(buf, "").then(function (g) {
                 if (id !== runId) return;
@@ -2957,6 +3004,7 @@
                   if (o.isMesh) { sanitizeGeometry(o.geometry); o.castShadow = true; o.receiveShadow = true; }
                 });
                 fitModel(g.scene);
+                loadedUrl = m.modelUrl;
               });
             }
             return buildBussidGroupAsync(T.THREE, renderer, buf, {
@@ -2965,6 +3013,7 @@
             }).then(function (grp) {
               if (id !== runId) { disposeObject3D(grp); return; }
               fitModel(grp);
+              loadedUrl = m.modelUrl;
             });
           });
         });
@@ -3031,6 +3080,7 @@
       hideMsg();
       renderThumbs();
       updateUI();
+      prefetchSize(curMod().modelUrl);
     }
     if (modPrev) modPrev.addEventListener("click", function () { switchMod(-1); });
     if (modNext) modNext.addEventListener("click", function () { switchMod(1); });
@@ -3313,11 +3363,18 @@
         updateUI();
       }
     });
-    msgRl.addEventListener("click", function () { mode3d = true; updateUI(); show3d(true); });
+    msgRl.addEventListener("click", function (e) {
+      e.stopPropagation();
+      mode3d = true;
+      updateUI();
+      show3d(true);
+    });
 
     renderThumbs();
     updateUI();
     syncAuthor();
+    syncModCount();
+    prefetchSize(curMod().modelUrl);
   }
 
   // =========================================================
