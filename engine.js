@@ -1859,7 +1859,7 @@
       st.textContent =
         ".sr-card{position:relative;}" +
         ".sr-card .sts3d-ctrl{left:10px !important;right:auto !important;z-index:26;}" +
-        ".sr-card .sr-poster-3d{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;display:none;z-index:4;background:#111822;user-select:none;-webkit-user-drag:none;}" +
+        ".sr-card .sr-poster-3d{position:absolute;inset:0;width:100%;height:100%;max-width:none !important;margin:0 !important;padding:0 !important;border-radius:0 !important;object-fit:cover;object-position:center;display:none;z-index:4;background:#111822;user-select:none;-webkit-user-drag:none;}" +
         ".sr-card .sr-poster-3d.show{display:block;}" +
         ".sr-card .sts3d-stage{z-index:5;opacity:0;transition:opacity .35s ease;}" +
         ".sr-card .sts3d-stage.show{opacity:1;}" +
