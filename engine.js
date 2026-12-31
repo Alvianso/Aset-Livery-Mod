@@ -1847,7 +1847,7 @@
     var customFileUrl = "";
     var lastCustomSrc = "";
 
-    var panoEnabled = false;
+    var panoEnabled = true;
     var gearOpen = false;
     var isLoading3d = false;
     var activeAngle = "front";
@@ -2779,35 +2779,41 @@
         var url = "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/" + quality + "/" + preset.slug + "_" + quality + ".hdr";
         setBadge("Memuat panorama 360\u00b0 " + preset.label + " (" + quality.toUpperCase() + ")...");
 
-        rgbeLoader.load(
-          url,
-          function (hdrTex) {
-            hdrTex.mapping = THREE.EquirectangularReflectionMapping;
-            var pmremRT = pmrem.fromEquirectangular(hdrTex);
-            var sunVec = estimateHDRISunDirection(THREE, hdrTex);
-            hdriCache.set(cacheKey, { tex: hdrTex, pmremRT: pmremRT, sunVec: sunVec });
-            if (token !== envLoadToken || !panoEnabled) return;
-            activeEnvTex = hdrTex;
-            scene.environment = pmremRT.texture;
-            sunBaseVec.copy(sunVec);
-            rebuildGroundedSkybox();
-            syncPanoGroundScale();
-            updatePipelineControls();
-            setBadge("");
-          },
-          function (xhr) {
-            if (token !== envLoadToken || !panoEnabled) return;
-            if (xhr && xhr.total > 0) {
-              var pct = Math.min(99, Math.round((xhr.loaded / xhr.total) * 100));
-              setBadge("Memuat panorama 360\u00b0 " + preset.label + "... " + pct + "%");
+        return new Promise(function (resolve) {
+          rgbeLoader.load(
+            url,
+            function (hdrTex) {
+              hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+              var pmremRT = pmrem.fromEquirectangular(hdrTex);
+              var sunVec = estimateHDRISunDirection(THREE, hdrTex);
+              hdriCache.set(cacheKey, { tex: hdrTex, pmremRT: pmremRT, sunVec: sunVec });
+              if (token === envLoadToken && panoEnabled) {
+                activeEnvTex = hdrTex;
+                scene.environment = pmremRT.texture;
+                sunBaseVec.copy(sunVec);
+                rebuildGroundedSkybox();
+                syncPanoGroundScale();
+                updatePipelineControls();
+                setBadge("");
+              }
+              resolve();
+            },
+            function (xhr) {
+              if (token !== envLoadToken || !panoEnabled) return;
+              if (xhr && xhr.total > 0) {
+                var pct = Math.min(99, Math.round((xhr.loaded / xhr.total) * 100));
+                setBadge("Memuat panorama 360\u00b0 " + preset.label + "... " + pct + "%");
+              }
+            },
+            function () {
+              if (token === envLoadToken) {
+                setBadge("Gagal memuat HDRI online (gunakan upload .hdr/foto sendiri)");
+                setTimeout(function () { setBadge(""); }, 4000);
+              }
+              resolve();
             }
-          },
-          function () {
-            if (token !== envLoadToken) return;
-            setBadge("Gagal memuat HDRI online (gunakan upload .hdr/foto sendiri)");
-            setTimeout(function () { setBadge(""); }, 4000);
-          }
-        );
+          );
+        });
       });
     }
 
@@ -2915,8 +2921,12 @@
       isLoading3d = true;
       updateUI();
       showMsg("Memuat engine 3D...");
+      var panoWaitP = Promise.resolve();
       return ensureRenderer().then(function () {
         if (id !== runId) return;
+        if (panoEnabled) {
+          panoWaitP = loadEnvironmentPreset(currentSceneKey).catch(function () {});
+        }
         if (curM && loadedUrl === m.modelUrl && !force) {
           if (sizeByUrl[m.modelUrl]) syncSize(sizeByUrl[m.modelUrl]);
           return;
@@ -2981,6 +2991,14 @@
         restoreDefaultLivery(curM);
       }).then(function () {
         if (id !== runId) return;
+        return panoWaitP;
+      }).then(function () {
+        if (id !== runId) return;
+        if (panoEnabled && P && curM) {
+          rebuildGroundedSkybox();
+          syncPanoGroundScale();
+        }
+        updatePipelineControls();
         isLoading3d = false;
         stageReady = true;
         onViewportResize();
