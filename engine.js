@@ -1859,9 +1859,18 @@
     var mods = data.mods;
     var isLiveryMode = data.mode === "livery";
     var autoLoad3d = isLiveryMode || data.autoLoad3d === true;
+    function modHas3d(m) { return !!(m && m.modelUrl && String(m.modelUrl).trim()); }
+    var hasModEntry = !isLiveryMode || mods.some(function (m) {
+      var hasModDl = !!(m && m.downloadUrl && String(m.downloadUrl).trim());
+      var hasLivExtra = Array.isArray(m && m.liveries) && m.liveries.some(function (lv) {
+        return Array.isArray(lv && lv.extraLinks) && lv.extraLinks.length > 0;
+      });
+      return !modHas3d(m) || hasModDl || hasLivExtra || /\bmod\b|rombak/i.test((m && m.name) || "");
+    });
+    var busNavMode = data.busNavStyle || ((mods.length <= 6 && !hasModEntry) ? "grid" : "scroll");
     var modIdx = 0;
     var livIdx = 0;
-    var mode3d = data.default3d !== false;
+    var mode3d = modHas3d(mods[0]) ? (data.default3d !== false) : false;
     var useLivery = isLiveryMode;
     var hideModeBtn = false;
     var customLiv = null;
@@ -1879,6 +1888,26 @@
       st.id = "srLivExtraCss";
       st.textContent =
         ".sr-card{position:relative;}" +
+        ".sr-card .sts-mobile-slider img{margin:0 !important;border-radius:0 !important;}" +
+        ".sr-card .sr-bus-bar{margin-bottom:10px;}" +
+        ".sr-card .sr-bus-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;padding:0 2px;}" +
+        ".sr-card .sr-bus-lbl{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#94a3b8;}" +
+        ".sr-card .sr-bus-hint{font-size:10.5px;font-weight:600;color:#38bdf8;opacity:.9;}" +
+        ".sr-card .sr-bus-hint.muted{color:#64748b;opacity:1;}" +
+        ".sr-card .sr-bus-hint.hide{display:none;}" +
+        ".sr-card .sr-bus-list.is-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;}" +
+        "@media (min-width:440px){.sr-card .sr-bus-list.is-grid:not(.cols-2){grid-template-columns:repeat(3,minmax(0,1fr));}}" +
+        ".sr-card .sr-bus-scroll-wrap{position:relative;}" +
+        ".sr-card .sr-bus-scroll-wrap.has-more-right::after{content:\"\";position:absolute;top:0;right:0;bottom:0;width:28px;pointer-events:none;background:linear-gradient(to right,rgba(18,18,18,0),#121212 92%);}" +
+        ".sr-card .sr-bus-list.is-scroll{display:flex;flex-wrap:nowrap;gap:6px;overflow-x:auto;scroll-behavior:smooth;scrollbar-width:none;-webkit-overflow-scrolling:touch;padding:1px 2px 3px;}" +
+        ".sr-card .sr-bus-list.is-scroll::-webkit-scrollbar{display:none;}" +
+        ".sr-card .sr-bus-chip{min-height:33px;padding:6px 10px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:space-between;gap:6px;transition:background .15s,border-color .15s,color .15s,box-shadow .15s;min-width:0;}" +
+        ".sr-card .sr-bus-list.is-scroll .sr-bus-chip{flex:0 0 auto;white-space:nowrap;}" +
+        ".sr-card .sr-bus-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;}" +
+        ".sr-card .sr-bus-cnt{flex-shrink:0;padding:1px 6px;border-radius:999px;background:rgba(15,23,42,.65);color:#94a3b8;font-size:10.5px;font-weight:700;line-height:1.35;}" +
+        ".sr-card .sr-bus-chip:hover{border-color:#475569;color:#f8fafc;}" +
+        ".sr-card .sr-bus-chip.active{background:linear-gradient(135deg,#0284c7,#0369a1);border-color:#38bdf8;color:#fff;box-shadow:0 2px 8px rgba(2,132,199,.32);}" +
+        ".sr-card .sr-bus-chip.active .sr-bus-cnt{background:rgba(255,255,255,.22);color:#fff;}" +
         ".sr-card .sts3d-ctrl{left:10px !important;right:auto !important;z-index:26;}" +
         ".sr-card .sr-poster-3d{position:absolute;inset:0;width:100%;height:100%;max-width:none !important;margin:0 !important;padding:0 !important;border-radius:0 !important;object-fit:cover;object-position:center;display:none;z-index:4;background:#111822;user-select:none;-webkit-user-drag:none;}" +
         ".sr-card .sr-poster-3d.show{display:block;}" +
@@ -1949,11 +1978,20 @@
 
     mount.className = "sr-card";
     mount.innerHTML =
+      (mods.length > 1
+        ? '<div class="sr-bus-bar" data-el="busBar">' +
+            '<div class="sr-bus-head">' +
+              '<span class="sr-bus-lbl">' + (isLiveryMode ? 'Pilih Tipe Bus' : 'Pilih Varian Mod') + '</span>' +
+              '<span class="sr-bus-hint' + (busNavMode === "grid" ? ' muted' : ' hide') + '" data-el="busHint"></span>' +
+            '</div>' +
+            '<div class="sr-bus-scroll-wrap" data-el="busWrap">' +
+              '<div class="sr-bus-list ' + (busNavMode === "grid" ? ('is-grid' + ((mods.length === 2 || mods.length === 4) ? ' cols-2' : '')) : 'is-scroll') + '" data-el="busList"></div>' +
+            '</div>' +
+          '</div>'
+        : '') +
       '<div class="sts-slider-wrapper" data-el="preview">' +
-        (mods.length > 1 ? '<button type="button" class="sts-nav-btn left" data-el="modPrev" aria-label="Mod sebelumnya">&#10094;</button>' : '') +
         '<div class="sts-mobile-slider" data-el="slider"><img data-el="img2d" alt="Livery" fetchpriority="high"/></div>' +
         '<img class="sr-poster-3d" data-el="posterImg" alt="Preview 3D Mod" fetchpriority="high"/>' +
-        (mods.length > 1 ? '<button type="button" class="sts-nav-btn right" data-el="modNext" aria-label="Mod berikutnya">&#10095;</button>' : '') +
         '<div class="sts3d-ctrl"><button type="button" class="sts3d-btn" data-el="modeBtn" style="display:none;">2D Livery View</button></div>' +
         '<button type="button" class="sr-gear-btn" data-el="gearBtn" title="Pengaturan 3D &amp; Panorama" aria-label="Pengaturan 3D &amp; Panorama">' +
           '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -2053,16 +2091,16 @@
 
     var q = function (k) { return mount.querySelector('[data-el="' + k + '"]'); };
     var preview = q("preview"), img2d = q("img2d"), posterImg = q("posterImg"), modeBtn = q("modeBtn");
+    var busWrap = q("busWrap"), busList = q("busList"), busHint = q("busHint");
     var gearBtn = q("gearBtn"), gearPanel = q("gearPanel"), gpClose = q("gpClose");
     var fsCornerBtn = q("fsCornerBtn"), load3dBtn = q("load3dBtn");
     var hdriBadge = q("hdriBadge"), hdriBadgeTxt = q("hdriBadgeTxt");
-    var modPrev = q("modPrev"), modNext = q("modNext");
     var stage = q("stage"), canvas = q("canvas"), msgEl = q("msg"), msgTxt = q("msgTxt"), msgRl = q("msgRl");
     var progWrap = q("progWrap"), progBar = q("progBar");
     var dlBox = q("dlBox"), livDlBox = q("livDlBox"), modTitleEl = q("modTitle"), livTitleEl = q("livTitle"), thumbsEl = q("thumbs");
     var livOptsEl = q("livOpts"), lblUseLiv = q("lblUseLiv"), chkUseLiv = q("chkUseLiv"), chkHideBtn = q("chkHideBtn");
-    var tryUrlIn = q("tryUrl"), tryFileIn = q("tryFile"), tryFileTxt = q("tryFileTxt"), tryGoBtn = q("tryGo");
-    var panoToggle = q("panoToggle"), panoToggleTxt = q("panoToggleTxt");
+    var tryBarEl = q("tryBar"), tryUrlIn = q("tryUrl"), tryFileIn = q("tryFile"), tryFileTxt = q("tryFileTxt"), tryGoBtn = q("tryGo");
+    var panoBarEl = q("panoBar"), panoToggle = q("panoToggle"), panoToggleTxt = q("panoToggleTxt");
 
     // Gear settings controls
     var fullsizeBtn = q("fullsizeBtn");
@@ -2133,8 +2171,10 @@
       livDlBox.innerHTML = "";
       var m = curMod(), livs = curLivs(), lv = livs[livIdx];
 
-      if (m.modelUrl && (!isLiveryMode || (m.downloadUrl && m.downloadUrl.trim()))) {
-        var modLinkUrl = (m.downloadUrl && m.downloadUrl.trim()) ? m.downloadUrl.trim() : m.modelUrl;
+      var modLinkUrl = isLiveryMode
+        ? ((m.downloadUrl && m.downloadUrl.trim()) ? m.downloadUrl.trim() : "")
+        : ((m.downloadUrl && m.downloadUrl.trim()) ? m.downloadUrl.trim() : ((m.modelUrl && m.modelUrl.trim()) || ""));
+      if (modLinkUrl) {
         var modGrp = document.createElement("div"); modGrp.className = "sts-download-btn-group grid-cols-1";
         var modA = document.createElement("a");
         modA.className = "sts-btn-main";
@@ -2178,6 +2218,70 @@
       }
     }
 
+    function updateBusScrollHint() {
+      if (!busList || !busWrap || busNavMode !== "scroll") return;
+      var overflow = busList.scrollWidth - busList.clientWidth > 4;
+      var hasMoreRight = overflow && (busList.scrollLeft + busList.clientWidth < busList.scrollWidth - 6);
+      busWrap.classList.toggle("has-more-right", hasMoreRight);
+      if (busHint) {
+        busHint.textContent = "Geser \u2192";
+        busHint.classList.toggle("hide", !overflow);
+      }
+    }
+
+    function updateBusNavState() {
+      if (!busList) return;
+      var chips = busList.querySelectorAll(".sr-bus-chip");
+      chips.forEach(function (btn, i) {
+        var active = i === modIdx;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+        if (active && busNavMode === "scroll") {
+          busList.scrollTo({
+            left: Math.max(0, btn.offsetLeft - busList.clientWidth / 2 + btn.clientWidth / 2),
+            behavior: "smooth"
+          });
+        }
+      });
+      if (busNavMode === "scroll") requestAnimationFrame(updateBusScrollHint);
+    }
+
+    function renderBusNav() {
+      if (!busList || mods.length <= 1) return;
+      busList.innerHTML = "";
+      mods.forEach(function (m, i) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sr-bus-chip" + (i === modIdx ? " active" : "");
+        btn.setAttribute("aria-pressed", i === modIdx ? "true" : "false");
+        var fullName = String((m && m.name) || ("Bus " + (i + 1)));
+        var chipTitle = (m && m.shortName && String(m.shortName).trim()) || fullName.replace(/\s+Mod\s+BUSSID$/i, "");
+        btn.title = fullName;
+        var livCount = Array.isArray(m && m.liveries) ? m.liveries.length : 0;
+        var showCnt = (isLiveryMode && livCount > 0) || (!isLiveryMode && livCount > 1);
+        btn.innerHTML = '<span class="sr-bus-name">' + escHtml(chipTitle) + '</span>' +
+          (showCnt ? '<span class="sr-bus-cnt">' + livCount + '</span>' : '');
+        btn.addEventListener("click", function () { selectMod(i); });
+        busList.appendChild(btn);
+      });
+      if (busNavMode === "grid") {
+        if (busHint) {
+          busHint.textContent = mods.length + (isLiveryMode ? " Tipe" : " Varian");
+          busHint.classList.remove("hide");
+        }
+      } else {
+        busList.addEventListener("scroll", updateBusScrollHint, { passive: true });
+        busList.addEventListener("wheel", function (e) {
+          if (busList.scrollWidth > busList.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            busList.scrollLeft += e.deltaY;
+            e.preventDefault();
+          }
+        }, { passive: false });
+        if ("ResizeObserver" in window) new ResizeObserver(updateBusScrollHint).observe(busList);
+        requestAnimationFrame(updateBusScrollHint);
+      }
+    }
+
     function renderThumbs() {
       thumbsEl.innerHTML = "";
       var livs = curLivs();
@@ -2195,7 +2299,7 @@
           useLivery = true;
           if (chkUseLiv) chkUseLiv.checked = true;
           updateUI();
-          if (mode3d) show3d();
+          if (mode3d && modHas3d(curMod())) show3d();
         });
         thumbsEl.appendChild(th);
       });
@@ -2262,14 +2366,15 @@
     var stageReady = false;
     function updateUI() {
       var m = curMod(), livs = curLivs(), lv = livs[livIdx];
-      var posterSrc = getModPoster(modIdx);
+      var has3d = modHas3d(m);
+      var posterSrc = has3d ? getModPoster(modIdx) : "";
       var hasPoster = !!posterSrc;
-      var isLoadedThisMod = stageReady && curM && loadedUrl === m.modelUrl;
-      var showStageNow = mode3d && isLoadedThisMod;
-      var showPosterNow = mode3d && hasPoster;
+      var isLoadedThisMod = has3d && stageReady && curM && loadedUrl === m.modelUrl;
+      var showStageNow = has3d && mode3d && isLoadedThisMod;
+      var showPosterNow = has3d && mode3d && hasPoster;
 
       preview.classList.toggle("sts3d-ready", showStageNow);
-      preview.classList.toggle("sr-hide-ui", hideModeBtn);
+      preview.classList.toggle("sr-hide-ui", has3d && hideModeBtn);
       stage.classList.toggle("show", showStageNow);
 
       if (posterImg) {
@@ -2285,15 +2390,19 @@
       }
 
       if (load3dBtn) {
-        var needLoadBtn = !autoLoad3d && !isLoadedThisMod && !isLoading3d && !!m.modelUrl;
+        var needLoadBtn = has3d && !autoLoad3d && !isLoadedThisMod && !isLoading3d;
         load3dBtn.classList.toggle("hide", !needLoadBtn);
       }
 
       modTitleEl.textContent = (mods.length > 1 ? "(" + (modIdx + 1) + "/" + mods.length + ") " : "") + (m.name || "");
 
-      gearBtn.style.display = hideModeBtn ? "none" : "inline-flex";
-      if (hideModeBtn && gearOpen) setGearOpen(false);
-      if (hideModeBtn) hdriBadge.classList.add("hide");
+      gearBtn.style.display = (!has3d || hideModeBtn) ? "none" : "inline-flex";
+      if ((!has3d || hideModeBtn) && gearOpen) setGearOpen(false);
+      if (!has3d || hideModeBtn) hdriBadge.classList.add("hide");
+
+      if (livOptsEl) livOptsEl.style.display = has3d ? "" : "none";
+      if (tryBarEl) tryBarEl.style.display = has3d ? "" : "none";
+      if (panoBarEl) panoBarEl.style.display = has3d ? "" : "none";
 
       panoToggle.classList.toggle("active", panoEnabled);
       panoToggleTxt.textContent = panoEnabled ? "Panorama 360\u00b0 Aktif (Matikan)" : "Aktifkan Panorama 360\u00b0";
@@ -2305,20 +2414,21 @@
         if (lblUseLiv) lblUseLiv.style.display = "none";
         if (livOptsEl) livOptsEl.classList.add("single");
       } else {
-        modeBtn.style.display = hideModeBtn ? "none" : "inline-flex";
+        modeBtn.style.display = (!has3d || hideModeBtn) ? "none" : "inline-flex";
         modeBtn.classList.toggle("on", mode3d);
         modeBtn.textContent = mode3d ? "2D Livery View" : "3D View";
         img2d.src = resizeBloggerImg(lv.img, "s1024");
         img2d.alt = lv.name || "Livery";
         livTitleEl.style.display = "";
         livTitleEl.textContent = "(" + (livIdx + 1) + "/" + livs.length + ") " + (lv.name || "");
-        if (lblUseLiv) lblUseLiv.style.display = "flex";
+        if (lblUseLiv) lblUseLiv.style.display = has3d ? "flex" : "none";
         if (livOptsEl) livOptsEl.classList.remove("single");
         thumbsEl.querySelectorAll("img").forEach(function (im, i) {
           im.classList.toggle("active", i === livIdx);
           if (i === livIdx) thumbsEl.scrollTo({ left: im.offsetLeft - thumbsEl.clientWidth / 2 + im.clientWidth / 2, behavior: "smooth" });
         });
       }
+      updateBusNavState();
       syncLiveryCount();
       renderDl();
     }
@@ -3090,27 +3200,37 @@
       });
     }
 
-    function switchMod(delta) {
-      if (mods.length <= 1) return;
+    function selectMod(targetIdx) {
+      if (targetIdx === modIdx || targetIdx < 0 || targetIdx >= mods.length) return;
       runId++;
       isLoading3d = false;
-      modIdx = (modIdx + delta + mods.length) % mods.length;
+      modIdx = targetIdx;
       livIdx = 0;
       useLivery = isLiveryMode;
       customLiv = null;
       if (chkUseLiv) chkUseLiv.checked = isLiveryMode;
       if (groundOffsetEl) groundOffsetEl.value = "0.00";
-      stageReady = !!(curM && loadedUrl === curMod().modelUrl);
-      mode3d = true;
-      if (!stageReady && renderer) renderer.setAnimationLoop(null);
+      var has3d = modHas3d(curMod());
+      stageReady = !!(has3d && curM && loadedUrl === curMod().modelUrl);
+      mode3d = has3d ? (data.default3d !== false) : false;
+      if ((!stageReady || !has3d) && renderer) renderer.setAnimationLoop(null);
+      if (!has3d) {
+        setBadge("");
+        setGearOpen(false);
+      }
       hideMsg();
       renderThumbs();
       updateUI();
-      if (!isLiveryMode) prefetchSize(curMod().modelUrl);
-      if (autoLoad3d) show3d();
+      if (!isLiveryMode && has3d) prefetchSize(curMod().modelUrl);
+      if (has3d && mode3d) {
+        if (autoLoad3d) show3d();
+        else if (stageReady) {
+          onViewportResize();
+          renderFrame();
+          renderer.setAnimationLoop(renderFrame);
+        }
+      }
     }
-    if (modPrev) modPrev.addEventListener("click", function () { switchMod(-1); });
-    if (modNext) modNext.addEventListener("click", function () { switchMod(1); });
 
     // Gear button & outside-click close
     gearBtn.addEventListener("click", function (e) {
@@ -3373,7 +3493,7 @@
     }
 
     modeBtn.addEventListener("click", function () {
-      if (!curLivs().length) return;
+      if (!curLivs().length || !modHas3d(curMod())) return;
       mode3d = !mode3d;
       updateUI();
       if (mode3d) {
@@ -3394,6 +3514,7 @@
     });
     msgRl.addEventListener("click", function (e) {
       e.stopPropagation();
+      if (!modHas3d(curMod())) return;
       mode3d = true;
       updateUI();
       show3d(true);
@@ -3402,15 +3523,16 @@
     if (chkUseLiv) chkUseLiv.checked = isLiveryMode;
     if (chkLivGlassEl && isLiveryMode) chkLivGlassEl.checked = false;
 
+    renderBusNav();
     renderThumbs();
     updateUI();
     syncAuthor();
     syncModCount();
-    if (!isLiveryMode) prefetchSize(curMod().modelUrl);
+    if (!isLiveryMode && modHas3d(curMod())) prefetchSize(curMod().modelUrl);
 
-    if (autoLoad3d && mode3d) {
+    if (autoLoad3d && mode3d && modHas3d(curMod())) {
       var triggerAuto3d = function () {
-        var run = function () { if (mode3d) show3d(); };
+        var run = function () { if (mode3d && modHas3d(curMod())) show3d(); };
         if (typeof window.requestIdleCallback === "function") {
           window.requestIdleCallback(run, { timeout: 1000 });
         } else {
