@@ -1857,16 +1857,18 @@
     if (!mount || !data || !Array.isArray(data.mods) || !data.mods.length) return;
 
     var mods = data.mods;
+    var isLiveryMode = data.mode === "livery";
+    var autoLoad3d = isLiveryMode || data.autoLoad3d === true;
     var modIdx = 0;
     var livIdx = 0;
     var mode3d = data.default3d !== false;
-    var useLivery = false;
+    var useLivery = isLiveryMode;
     var hideModeBtn = false;
     var customLiv = null;
     var customFileUrl = "";
     var lastCustomSrc = "";
 
-    var panoEnabled = true;
+    var panoEnabled = data.defaultPano !== false;
     var gearOpen = false;
     var isLoading3d = false;
     var activeAngle = "front";
@@ -2131,11 +2133,12 @@
       livDlBox.innerHTML = "";
       var m = curMod(), livs = curLivs(), lv = livs[livIdx];
 
-      if (m.modelUrl) {
+      if (m.modelUrl && (!isLiveryMode || (m.downloadUrl && m.downloadUrl.trim()))) {
+        var modLinkUrl = (m.downloadUrl && m.downloadUrl.trim()) ? m.downloadUrl.trim() : m.modelUrl;
         var modGrp = document.createElement("div"); modGrp.className = "sts-download-btn-group grid-cols-1";
         var modA = document.createElement("a");
         modA.className = "sts-btn-main";
-        modA.href = m.modelUrl; modA.rel = "nofollow noopener"; modA.target = "_blank";
+        modA.href = modLinkUrl; modA.rel = "nofollow noopener"; modA.target = "_blank";
         modA.textContent = m.downloadLabel || "Download Mod";
         modGrp.appendChild(modA);
         dlBox.appendChild(modGrp);
@@ -2161,6 +2164,17 @@
           grp.appendChild(a);
         });
         livDlBox.appendChild(grp);
+      }
+      var pass = (lv && lv.password) || m.password || "";
+      if (pass) {
+        var pGrp = document.createElement("div");
+        pGrp.className = "sts-password-group grid-cols-1";
+        var bd = document.createElement("div");
+        bd.className = "sts-password-badge";
+        bd.innerHTML = '<span class="sts-copy-toast">Tersalin!</span><span>Password: <strong>' + escHtml(pass) + '</strong></span><span class="sub-text">Ketuk untuk menyalin</span>';
+        bd.addEventListener("click", function () { copyText(String(pass), function () { flashCopyToast(bd); }); });
+        pGrp.appendChild(bd);
+        livDlBox.appendChild(pGrp);
       }
     }
 
@@ -2271,7 +2285,7 @@
       }
 
       if (load3dBtn) {
-        var needLoadBtn = !isLoadedThisMod && !isLoading3d && !!m.modelUrl;
+        var needLoadBtn = !autoLoad3d && !isLoadedThisMod && !isLoading3d && !!m.modelUrl;
         load3dBtn.classList.toggle("hide", !needLoadBtn);
       }
 
@@ -3082,9 +3096,9 @@
       isLoading3d = false;
       modIdx = (modIdx + delta + mods.length) % mods.length;
       livIdx = 0;
-      useLivery = false;
+      useLivery = isLiveryMode;
       customLiv = null;
-      if (chkUseLiv) chkUseLiv.checked = false;
+      if (chkUseLiv) chkUseLiv.checked = isLiveryMode;
       if (groundOffsetEl) groundOffsetEl.value = "0.00";
       stageReady = !!(curM && loadedUrl === curMod().modelUrl);
       mode3d = true;
@@ -3092,7 +3106,8 @@
       hideMsg();
       renderThumbs();
       updateUI();
-      prefetchSize(curMod().modelUrl);
+      if (!isLiveryMode) prefetchSize(curMod().modelUrl);
+      if (autoLoad3d) show3d();
     }
     if (modPrev) modPrev.addEventListener("click", function () { switchMod(-1); });
     if (modNext) modNext.addEventListener("click", function () { switchMod(1); });
@@ -3365,6 +3380,8 @@
         if (stageReady && curM && loadedUrl === curMod().modelUrl) {
           onViewportResize();
           renderer.setAnimationLoop(renderFrame);
+        } else if (autoLoad3d) {
+          show3d();
         }
       } else {
         runId++;
@@ -3382,11 +3399,36 @@
       show3d(true);
     });
 
+    if (chkUseLiv) chkUseLiv.checked = isLiveryMode;
+    if (chkLivGlassEl && isLiveryMode) chkLivGlassEl.checked = false;
+
     renderThumbs();
     updateUI();
     syncAuthor();
     syncModCount();
-    prefetchSize(curMod().modelUrl);
+    if (!isLiveryMode) prefetchSize(curMod().modelUrl);
+
+    if (autoLoad3d && mode3d) {
+      var triggerAuto3d = function () {
+        var run = function () { if (mode3d) show3d(); };
+        if (typeof window.requestIdleCallback === "function") {
+          window.requestIdleCallback(run, { timeout: 1000 });
+        } else {
+          setTimeout(run, 120);
+        }
+      };
+      if ("IntersectionObserver" in window) {
+        var io = new IntersectionObserver(function (entries) {
+          if (entries.some(function (e) { return e.isIntersecting; })) {
+            io.disconnect();
+            triggerAuto3d();
+          }
+        }, { rootMargin: "150px 0px" });
+        io.observe(mount);
+      } else {
+        triggerAuto3d();
+      }
+    }
   }
 
   // =========================================================
