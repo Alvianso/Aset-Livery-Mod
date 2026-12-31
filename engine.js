@@ -9,7 +9,7 @@
   if (window.__SIMHUB_ENGINE_LOADED__) return;
   window.__SIMHUB_ENGINE_LOADED__ = true;
 
-  var THREE_BASE = "https://esm.sh/three@0.169.0";
+  var THREE_CDN_BASE = "https://esm.sh/three@0.169.0";
 
   // --- SHARED UTILITIES ---
   function escHtml(s) {
@@ -18,7 +18,9 @@
     });
   }
 
-  function clamp255(v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
+  function clamp8(v) {
+    return v < 0 ? 0 : (v > 255 ? 255 : v);
+  }
 
   function formatBytes(b) {
     if (!b || isNaN(b)) return "0 B";
@@ -113,7 +115,7 @@
     }
     return fetchBuf(resizeBloggerImg(url, "s2048"), { cache: "no-store" })
       .catch(function () {
-        return fetchBuf("https://images.weserv.nl/?url=" + encodeURIComponent(url.replace(/^https?:\/\//, "")) + "&w=2048&output=jpg");
+        return fetchBuf("https://images.weserv.nl/?url=" + encodeURIComponent(url.replace(/^https?:\/\//, "")) + "&w=2048&output=png");
       })
       .then(function (buf) {
         return new Promise(function (res, rej) {
@@ -128,15 +130,16 @@
       });
   }
 
-  // Lazy Three.js core modules
+  // Shared lazy Three.js module cache (diunduh 1x saja per halaman)
   var threeLibPromise = null;
   function loadThreeModules() {
     if (threeLibPromise) return threeLibPromise;
+    var base = THREE_CDN_BASE;
     threeLibPromise = Promise.all([
-      import(THREE_BASE),
-      import(THREE_BASE + "/examples/jsm/controls/OrbitControls.js"),
-      import(THREE_BASE + "/examples/jsm/loaders/GLTFLoader.js"),
-      import(THREE_BASE + "/examples/jsm/environments/RoomEnvironment.js")
+      import(base),
+      import(base + "/examples/jsm/controls/OrbitControls.js"),
+      import(base + "/examples/jsm/loaders/GLTFLoader.js"),
+      import(base + "/examples/jsm/environments/RoomEnvironment.js")
     ]).then(function (m) {
       return {
         THREE: m[0],
@@ -151,19 +154,20 @@
     return threeLibPromise;
   }
 
-  // Lazy Panorama & 11-Stage PBR modules (hanya diunduh saat klik Aktifkan Panorama)
+  // Lazy-loaded Panorama HDRI + 11-Stage PBR addons (hanya diunduh saat Panorama diaktifkan)
   var threePanoPromise = null;
   function loadThreePanoModules() {
     if (threePanoPromise) return threePanoPromise;
+    var base = THREE_CDN_BASE;
     threePanoPromise = Promise.all([
       loadThreeModules(),
-      import(THREE_BASE + "/examples/jsm/loaders/RGBELoader.js"),
-      import(THREE_BASE + "/examples/jsm/objects/GroundedSkybox.js"),
-      import(THREE_BASE + "/examples/jsm/objects/Reflector.js"),
-      import(THREE_BASE + "/examples/jsm/postprocessing/EffectComposer.js"),
-      import(THREE_BASE + "/examples/jsm/postprocessing/RenderPass.js"),
-      import(THREE_BASE + "/examples/jsm/postprocessing/UnrealBloomPass.js"),
-      import(THREE_BASE + "/examples/jsm/postprocessing/OutputPass.js")
+      import(base + "/examples/jsm/loaders/RGBELoader.js"),
+      import(base + "/examples/jsm/objects/GroundedSkybox.js"),
+      import(base + "/examples/jsm/objects/Reflector.js"),
+      import(base + "/examples/jsm/postprocessing/EffectComposer.js"),
+      import(base + "/examples/jsm/postprocessing/RenderPass.js"),
+      import(base + "/examples/jsm/postprocessing/UnrealBloomPass.js"),
+      import(base + "/examples/jsm/postprocessing/OutputPass.js")
     ]).then(function (m) {
       return {
         THREE: m[0].THREE,
@@ -182,131 +186,28 @@
     return threePanoPromise;
   }
 
-  // --- SHARED GEOMETRY & BOUNDS HELPERS (Fix lampu keluar area / underground stowed parts) ---
-  function sanitizeGeometry(g) {
-    if (!g || !g.attributes) return g;
-    var pos = g.attributes.position;
-    if (pos) {
-      var pa = pos.array;
-      for (var i = 0; i < pa.length; i++) if (!Number.isFinite(pa[i])) pa[i] = 0;
-    }
-    ["uv", "uv1"].forEach(function (uvName) {
-      var uv = g.attributes[uvName];
-      if (uv) {
-        var ua = uv.array;
-        for (var j = 0; j < ua.length; j++) if (!Number.isFinite(ua[j])) ua[j] = 0;
-      }
-    });
-    var nrm = g.attributes.normal;
-    if (!nrm) {
-      g.computeVertexNormals();
-      nrm = g.attributes.normal;
-    }
-    if (nrm) {
-      var na = nrm.array, hasBad = false;
-      for (var k = 0; k < na.length; k += 3) {
-        var l2 = na[k] * na[k] + na[k + 1] * na[k + 1] + na[k + 2] * na[k + 2];
-        if (!(l2 > 1e-10) || !Number.isFinite(l2)) { hasBad = true; break; }
-      }
-      if (hasBad) {
-        var orig = new Float32Array(na);
-        g.computeVertexNormals();
-        var comp = g.attributes.normal.array;
-        for (var m = 0; m < orig.length; m += 3) {
-          var nx = orig[m], ny = orig[m + 1], nz = orig[m + 2];
-          var len2 = nx * nx + ny * ny + nz * nz;
-          if (!(len2 > 1e-10) || !Number.isFinite(len2)) {
-            nx = comp[m]; ny = comp[m + 1]; nz = comp[m + 2];
-            len2 = nx * nx + ny * ny + nz * nz;
-          }
-          if (len2 > 1e-10 && Number.isFinite(len2)) {
-            var inv = 1 / Math.sqrt(len2);
-            comp[m] = nx * inv; comp[m + 1] = ny * inv; comp[m + 2] = nz * inv;
-          } else {
-            comp[m] = 0; comp[m + 1] = 1; comp[m + 2] = 0;
-          }
-        }
-        g.attributes.normal.needsUpdate = true;
-      }
-    }
-    return g;
+  // --- PROCEDURAL NOISE (MICRO-AGGREGATE fBm UNTUK ASPAL PANORAMA) ---
+  function hash2(x, y, seed) {
+    var s = seed === undefined ? 1337 : seed;
+    var n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 1442695041);
+    n = (n ^ (n >>> 13)) * 1274126177;
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
   }
-
-  function isMeshShown(o) {
-    for (var cur = o; cur; cur = cur.parent) if (!cur.visible) return false;
-    if (o.isMesh && o.material) {
-      var mats = Array.isArray(o.material) ? o.material : [o.material];
-      if (mats.length && mats.every(function (m) { return m && m.visible === false; })) return false;
+  function valueNoise2D(x, y, seed) {
+    var xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    var u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    var a = hash2(xi, yi, seed), b = hash2(xi + 1, yi, seed);
+    var c = hash2(xi, yi + 1, seed), d = hash2(xi + 1, yi + 1, seed);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  }
+  function fbm2D(x, y, octaves, seed) {
+    var oct = octaves || 4, s = seed === undefined ? 1337 : seed;
+    var val = 0, amp = 0.5, freq = 1, norm = 0;
+    for (var i = 0; i < oct; i++) {
+      val += valueNoise2D(x * freq, y * freq, s + i * 97) * amp;
+      norm += amp; amp *= 0.5; freq *= 2.0;
     }
-    return true;
-  }
-
-  function computeVisibleBox(THREE, root) {
-    var box = new THREE.Box3(), b = new THREE.Box3();
-    root.updateMatrixWorld(true);
-    root.traverse(function (o) {
-      if (o.isMesh && isMeshShown(o)) {
-        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-        if (o.geometry.boundingBox && !o.geometry.boundingBox.isEmpty()) {
-          b.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
-          box.union(b);
-        }
-      }
-    });
-    return box;
-  }
-
-  function getWheelBottomY(THREE, root) {
-    var minY = Infinity, count = 0, b = new THREE.Box3();
-    root.updateMatrixWorld(true);
-    root.traverse(function (o) {
-      if (o.isMesh && isMeshShown(o) && o.userData && o.userData.isWheel) {
-        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-        if (o.geometry.boundingBox && !o.geometry.boundingBox.isEmpty()) {
-          b.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
-          if (b.min.y < minY) minY = b.min.y;
-          count++;
-        }
-      }
-    });
-    return count >= 2 ? minY : null;
-  }
-
-  // Sembunyikan part CustomAnimation / lampu malam (misal LAMP JB5 MALAM) yang diparkir di bawah ban
-  function cleanAndAlignModel(THREE, root) {
-    root.position.set(0, 0, 0);
-    root.updateMatrixWorld(true);
-    var wMinPre = getWheelBottomY(THREE, root);
-    if (wMinPre !== null) {
-      var tmpB = new THREE.Box3();
-      root.traverse(function (o) {
-        if (o.isMesh && isMeshShown(o) && !(o.userData && o.userData.isWheel)) {
-          if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-          if (o.geometry.boundingBox && !o.geometry.boundingBox.isEmpty()) {
-            tmpB.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
-            if (tmpB.max.y < wMinPre - 0.05) {
-              (o.parent && o.parent !== root ? o.parent : o).visible = false;
-            }
-          }
-        }
-      });
-    }
-    var box = computeVisibleBox(THREE, root);
-    if (box.isEmpty()) box = new THREE.Box3().setFromObject(root);
-    var sz = box.getSize(new THREE.Vector3());
-    var ct = box.getCenter(new THREE.Vector3());
-    var wMin = getWheelBottomY(THREE, root);
-    var floorY = (wMin !== null && Math.abs(wMin - box.min.y) < sz.y * 0.35) ? wMin : box.min.y;
-    root.position.set(-ct.x, -floorY, -ct.z);
-    root.updateMatrixWorld(true);
-    var finalBox = computeVisibleBox(THREE, root);
-    if (finalBox.isEmpty()) finalBox = new THREE.Box3().setFromObject(root);
-    return {
-      box: finalBox,
-      size: finalBox.getSize(new THREE.Vector3()),
-      center: finalBox.getCenter(new THREE.Vector3()),
-      baseY: -floorY
-    };
+    return val / norm;
   }
 
   // --- SHARED MS-NRBF (.bussidmod) + KTX/ETC1 DECODER ---
@@ -442,299 +343,579 @@
     return { root: root, end: p };
   }
 
-  var ETC1_MOD = [
-    [2, 8, -2, -8], [5, 17, -5, -17], [9, 29, -9, -29], [13, 42, -13, -42],
-    [18, 60, -18, -60], [24, 80, -24, -80], [33, 106, -33, -106], [47, 183, -47, -183]
-  ];
-  function parseKtxHeader(bytes) {
+  var ETC_TBL = [[2, 8], [5, 17], [9, 29], [13, 42], [18, 60], [24, 80], [33, 106], [47, 183]];
+  function decodeETC1(data, off, w, h) {
+    var out = new Uint8Array(w * h * 4), bw = (w + 3) >> 2, bh = (h + 3) >> 2, c = new Int32Array(6), p = off;
+    for (var by = 0; by < bh; by++) {
+      for (var bx = 0; bx < bw; bx++, p += 8) {
+        var b3 = data[p + 3], diff = (b3 >> 1) & 1, flip = b3 & 1;
+        var t1 = ETC_TBL[(b3 >> 5) & 7], t2 = ETC_TBL[(b3 >> 2) & 7];
+        if (diff) {
+          var r = data[p] >> 3, g = data[p + 1] >> 3, b = data[p + 2] >> 3;
+          var dr = ((data[p] & 7) ^ 4) - 4, dg = ((data[p + 1] & 7) ^ 4) - 4, db = ((data[p + 2] & 7) ^ 4) - 4;
+          c[0] = (r << 3) | (r >> 2); c[1] = (g << 3) | (g >> 2); c[2] = (b << 3) | (b >> 2);
+          r += dr; g += dg; b += db;
+          c[3] = (r << 3) | (r >> 2); c[4] = (g << 3) | (g >> 2); c[5] = (b << 3) | (b >> 2);
+        } else {
+          c[0] = (data[p] >> 4) * 17; c[1] = (data[p + 1] >> 4) * 17; c[2] = (data[p + 2] >> 4) * 17;
+          c[3] = (data[p] & 15) * 17; c[4] = (data[p + 1] & 15) * 17; c[5] = (data[p + 2] & 15) * 17;
+        }
+        var msb = (data[p + 4] << 8) | data[p + 5], lsb = (data[p + 6] << 8) | data[p + 7];
+        for (var x = 0; x < 4; x++) {
+          var gx = bx * 4 + x; if (gx >= w) continue;
+          for (var y = 0; y < 4; y++) {
+            var gy = by * 4 + y; if (gy >= h) continue;
+            var i = x * 4 + y, sub = flip ? (y >> 1) : (x >> 1), t = sub ? t2 : t1, o = sub * 3;
+            var idx = (((msb >> i) & 1) << 1) | ((lsb >> i) & 1);
+            var m = idx === 0 ? t[0] : idx === 1 ? t[1] : idx === 2 ? -t[0] : -t[1];
+            var q = (gy * w + gx) * 4;
+            out[q] = clamp8(c[o] + m);
+            out[q + 1] = clamp8(c[o + 1] + m);
+            out[q + 2] = clamp8(c[o + 2] + m);
+            out[q + 3] = 255;
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  function flipRows(img) {
+    var rb = img.w * 4, a = img.rgba, tmp = new Uint8Array(rb);
+    for (var y = 0, y2 = img.h - 1; y < y2; y++, y2--) {
+      tmp.set(a.subarray(y * rb, y * rb + rb));
+      a.copyWithin(y * rb, y2 * rb, y2 * rb + rb);
+      a.set(tmp, y2 * rb);
+    }
+    return img;
+  }
+
+  function decodeKTX(bytes) {
     if (!bytes || bytes.length < 64) return null;
     if (bytes[0] !== 0xAB || bytes[1] !== 0x4B || bytes[2] !== 0x54 || bytes[3] !== 0x58) return null;
     var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     var le = dv.getUint32(12, true) === 0x04030201;
-    var glInternal = dv.getUint32(28, le);
-    var w = dv.getUint32(36, le), h = dv.getUint32(40, le);
-    var kvBytes = dv.getUint32(60, le);
+    var g = function (i) { return dv.getUint32(16 + i * 4, le); };
+    var gl = g(3), w = g(5), h = g(6), kvLen = g(11), imgOff = 64 + kvLen + 4;
     var topDown = false;
-    if (kvBytes > 0) {
-      try {
-        var kvStr = new TextDecoder().decode(bytes.subarray(64, 64 + kvBytes));
-        if (/KTXorientation[\s\S]*?T=d/i.test(kvStr)) topDown = true;
-      } catch (e) {}
+    if (kvLen > 0) {
+      var kvStr = new TextDecoder().decode(bytes.subarray(64, 64 + kvLen));
+      if (/KTXorientation[\s\S]*?T=d/i.test(kvStr)) topDown = true;
     }
-    var pos = 64 + kvBytes;
-    var imgSize = dv.getUint32(pos, le); pos += 4;
-    return { glInternal: glInternal, w: w, h: h, topDown: topDown, data: bytes.subarray(pos, pos + imgSize) };
-  }
-  function flipRgbaRows(w, h, rgba) {
-    var rb = w * 4, tmp = new Uint8Array(rb);
-    for (var y = 0, y2 = h - 1; y < y2; y++, y2--) {
-      tmp.set(rgba.subarray(y * rb, y * rb + rb));
-      rgba.copyWithin(y * rb, y2 * rb, y2 * rb + rb);
-      rgba.set(tmp, y2 * rb);
-    }
-  }
-  function decodeEtc1Block(src, off, dst, w, h, bx, by) {
-    var b0 = src[off], b1 = src[off + 1], b2 = src[off + 2], b3 = src[off + 3];
-    var b4 = src[off + 4], b5 = src[off + 5], b6 = src[off + 6], b7 = src[off + 7];
-    var diff = (b3 & 2) !== 0, flip = (b3 & 1) !== 0;
-    var t1 = ETC1_MOD[(b3 >> 5) & 7], t2 = ETC1_MOD[(b3 >> 2) & 7];
-    var r1, g1, bl1, r2, g2, bl2;
-    if (diff) {
-      var dr = ((b0 & 7) << 29) >> 29, dg = ((b1 & 7) << 29) >> 29, db = ((b2 & 7) << 29) >> 29;
-      var sr1 = b0 >> 3, sg1 = b1 >> 3, sb1 = b2 >> 3;
-      var sr2 = sr1 + dr, sg2 = sg1 + dg, sb2 = sb1 + db;
-      r1 = (sr1 << 3) | (sr1 >> 2); g1 = (sg1 << 3) | (sg1 >> 2); bl1 = (sb1 << 3) | (sb1 >> 2);
-      r2 = (sr2 << 3) | (sr2 >> 2); g2 = (sg2 << 3) | (sg2 >> 2); bl2 = (sb2 << 3) | (sb2 >> 2);
+    var img = null;
+    if (gl === 0x8D64 || gl === 0x9274) img = { w: w, h: h, rgba: decodeETC1(bytes, imgOff, w, h) };
+    else if (gl === 0x1908) img = { w: w, h: h, rgba: bytes.slice(imgOff, imgOff + w * h * 4) };
+    else if (gl === 0x1907) {
+      var o = new Uint8Array(w * h * 4);
+      for (var i = 0, s = imgOff; i < w * h; i++, s += 3) {
+        o[i * 4] = bytes[s]; o[i * 4 + 1] = bytes[s + 1]; o[i * 4 + 2] = bytes[s + 2]; o[i * 4 + 3] = 255;
+      }
+      img = { w: w, h: h, rgba: o };
     } else {
-      r1 = (b0 >> 4) * 17; g1 = (b1 >> 4) * 17; bl1 = (b2 >> 4) * 17;
-      r2 = (b0 & 15) * 17; g2 = (b1 & 15) * 17; bl2 = (b2 & 15) * 17;
+      return null;
     }
-    var msb = (b4 << 8) | b5, lsb = (b6 << 8) | b7;
-    for (var px = 0; px < 4; px++) {
-      var gx = bx + px; if (gx >= w) continue;
-      for (var py = 0; py < 4; py++) {
-        var gy = by + py; if (gy >= h) continue;
-        var bit = px * 4 + py;
-        var modIdx = ((msb >> bit) & 1) * 2 + ((lsb >> bit) & 1);
-        var inSub2 = flip ? (py >= 2) : (px >= 2);
-        var d = inSub2 ? t2[modIdx] : t1[modIdx];
-        var di = (gy * w + gx) * 4;
-        dst[di] = clamp255((inSub2 ? r2 : r1) + d);
-        dst[di + 1] = clamp255((inSub2 ? g2 : g1) + d);
-        dst[di + 2] = clamp255((inSub2 ? bl2 : bl1) + d);
-        dst[di + 3] = 255;
+    return topDown ? flipRows(img) : img;
+  }
+
+  function decodeBlobToRGBA(blob) {
+    if (typeof createImageBitmap === "function") {
+      return createImageBitmap(blob, { imageOrientation: "none" }).then(function (bmp) {
+        var cv = document.createElement("canvas"); cv.width = bmp.width; cv.height = bmp.height;
+        var cx = cv.getContext("2d", { willReadFrequently: true }); cx.drawImage(bmp, 0, 0);
+        return { w: bmp.width, h: bmp.height, rgba: new Uint8Array(cx.getImageData(0, 0, bmp.width, bmp.height).data.buffer) };
+      }).catch(function () {
+        return decodeBlobViaImg(blob);
+      });
+    }
+    return decodeBlobViaImg(blob);
+  }
+
+  function decodeBlobViaImg(blob) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image(), u = URL.createObjectURL(blob);
+      img.onload = function () {
+        URL.revokeObjectURL(u);
+        var cv = document.createElement("canvas");
+        cv.width = img.naturalWidth || img.width; cv.height = img.naturalHeight || img.height;
+        var cx = cv.getContext("2d", { willReadFrequently: true }); cx.drawImage(img, 0, 0);
+        resolve({ w: cv.width, h: cv.height, rgba: new Uint8Array(cx.getImageData(0, 0, cv.width, cv.height).data.buffer) });
+      };
+      img.onerror = function (e) { URL.revokeObjectURL(u); reject(e); };
+      img.src = u;
+    });
+  }
+
+  function decodeAnyTexture(bytes) {
+    var k = decodeKTX(bytes);
+    if (k) return Promise.resolve(k);
+    return decodeBlobToRGBA(new Blob([bytes])).then(function (res) {
+      return flipRows(res);
+    });
+  }
+
+  function makeCompositeGlassDataTex(THREE, renderer, img, c, flipV) {
+    var tr = Math.round(c.x * 255), tg = Math.round(c.y * 255), tb = Math.round(c.z * 255);
+    var baseA = Math.min(Math.max(typeof c.w === "number" ? c.w : 0.36, 0.24), 0.42);
+    var out = new Uint8Array(img.w * img.h * 4), src = img.rgba;
+    for (var i = 0; i < out.length; i += 4) {
+      var sr = src[i], sg = src[i + 1], sb = src[i + 2];
+      var sa = src[i + 3] / 255;
+      if (sa < 0.96 && sr < 22 && sg < 22 && sb < 22) sa *= 0.35;
+      var outA = sa + baseA * (1 - sa);
+      var inv = outA > 1e-5 ? 1 / outA : 0;
+      out[i]     = clamp8((sr * sa + tr * baseA * (1 - sa)) * inv);
+      out[i + 1] = clamp8((sg * sa + tg * baseA * (1 - sa)) * inv);
+      out[i + 2] = clamp8((sb * sa + tb * baseA * (1 - sa)) * inv);
+      out[i + 3] = clamp8(outA * 255);
+    }
+    var tex = new THREE.DataTexture(out, img.w, img.h, THREE.RGBAFormat);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
+    if (renderer && renderer.capabilities) tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    tex.flipY = false;
+    if (flipV) { tex.repeat.y = -1; tex.offset.y = 1; }
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  function sanitizeGeometry(g) {
+    if (!g || !g.attributes) return g;
+    var pos = g.attributes.position;
+    if (pos) {
+      var pa = pos.array;
+      for (var i = 0; i < pa.length; i++) if (!Number.isFinite(pa[i])) pa[i] = 0;
+    }
+    ["uv", "uv1"].forEach(function (uvName) {
+      var uv = g.attributes[uvName];
+      if (uv) {
+        var ua = uv.array;
+        for (var j = 0; j < ua.length; j++) if (!Number.isFinite(ua[j])) ua[j] = 0;
+      }
+    });
+    var nrm = g.attributes.normal;
+    if (!nrm) {
+      g.computeVertexNormals();
+      nrm = g.attributes.normal;
+    }
+    if (nrm) {
+      var arr = nrm.array, hasBad = false;
+      for (var k = 0; k < arr.length; k += 3) {
+        var nx = arr[k], ny = arr[k + 1], nz = arr[k + 2];
+        var l2 = nx * nx + ny * ny + nz * nz;
+        if (!(l2 > 1e-10) || !Number.isFinite(l2)) { hasBad = true; break; }
+      }
+      if (hasBad) {
+        var orig = new Float32Array(arr);
+        g.computeVertexNormals();
+        var comp = g.attributes.normal.array;
+        for (var m = 0; m < orig.length; m += 3) {
+          var ox = orig[m], oy = orig[m + 1], oz = orig[m + 2];
+          var ol2 = ox * ox + oy * oy + oz * oz;
+          if (!(ol2 > 1e-10) || !Number.isFinite(ol2)) {
+            ox = comp[m]; oy = comp[m + 1]; oz = comp[m + 2];
+            ol2 = ox * ox + oy * oy + oz * oz;
+          }
+          if (ol2 > 1e-10 && Number.isFinite(ol2)) {
+            var inv = 1 / Math.sqrt(ol2);
+            comp[m] = ox * inv; comp[m + 1] = oy * inv; comp[m + 2] = oz * inv;
+          } else {
+            comp[m] = 0; comp[m + 1] = 1; comp[m + 2] = 0;
+          }
+        }
+        g.attributes.normal.needsUpdate = true;
       }
     }
+    return g;
   }
-  function decodeKtxToRgba(ktx) {
-    var w = ktx.w, h = ktx.h, rgba;
-    if (ktx.glInternal === 0x8d64 || ktx.glInternal === 0x9274) {
-      var bw = (w + 3) >> 2, bh = (h + 3) >> 2, off = 0;
-      rgba = new Uint8Array(w * h * 4);
-      for (var by = 0; by < bh; by++) {
-        for (var bx = 0; bx < bw; bx++) {
-          decodeEtc1Block(ktx.data, off, rgba, w, h, bx * 4, by * 4);
-          off += 8;
+
+  function isMeshShown(o) {
+    for (var cur = o; cur; cur = cur.parent) if (!cur.visible) return false;
+    if (o.isMesh && o.material) {
+      var mats = Array.isArray(o.material) ? o.material : [o.material];
+      if (mats.length && mats.every(function (m) { return m && m.visible === false; })) return false;
+    }
+    return true;
+  }
+
+  function visibleBox(THREE, root) {
+    var box = new THREE.Box3(), b = new THREE.Box3();
+    root.updateMatrixWorld(true);
+    root.traverse(function (o) {
+      if (o.isMesh && isMeshShown(o)) {
+        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+        if (o.geometry.boundingBox && !o.geometry.boundingBox.isEmpty()) {
+          b.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+          box.union(b);
         }
       }
-    } else if (ktx.glInternal === 0x1908) {
-      rgba = ktx.data.slice(0, w * h * 4);
-    } else if (ktx.glInternal === 0x1907) {
-      rgba = new Uint8Array(w * h * 4);
-      for (var i = 0, s = 0; i < w * h; i++, s += 3) {
-        rgba[i * 4] = ktx.data[s]; rgba[i * 4 + 1] = ktx.data[s + 1]; rgba[i * 4 + 2] = ktx.data[s + 2]; rgba[i * 4 + 3] = 255;
-      }
-    } else {
-      return null;
-    }
-    if (ktx.topDown) flipRgbaRows(w, h, rgba);
-    return { w: w, h: h, rgba: rgba };
+    });
+    return box;
   }
 
-  function buildBussidGroup(THREE, buf) {
-    var u = new Uint8Array(buf), pos = 0, model = null, vdata = null;
-    while (pos >= 0 && pos < u.length) {
-      var r = null;
-      try { r = parseNRBF(u, pos); } catch (e) { r = null; }
-      if (r) {
-        if (r.root && r.root.__class === "VehicleData") vdata = r.root;
-        if (r.root && r.root.__class === "ModelFile.MFModel") { model = r.root; break; }
-        pos = findMagic(u, r.end);
-      } else {
-        pos = findMagic(u, pos + 1);
+  function wheelBottomY(THREE, root) {
+    var minY = Infinity, count = 0, b = new THREE.Box3();
+    root.updateMatrixWorld(true);
+    root.traverse(function (o) {
+      if (o.isMesh && isMeshShown(o) && o.userData && o.userData.isWheel) {
+        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+        if (o.geometry.boundingBox && !o.geometry.boundingBox.isEmpty()) {
+          b.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+          if (b.min.y < minY) minY = b.min.y;
+          count++;
+        }
       }
+    });
+    return count >= 2 ? minY : null;
+  }
+
+  // Sembunyikan part animasi/lampu yang diparkir di bawah tanah (misal "LAMP JB5 MALAM" di y < -0.35 di bawah ban)
+  // lalu ratakan posisi ban tepat di y = 0 dan center X/Z.
+  function prepareModelBounds(THREE, root) {
+    root.position.set(0, 0, 0);
+    root.updateMatrixWorld(true);
+    var box = visibleBox(THREE, root);
+    if (box.isEmpty()) {
+      root.traverse(function (o) { o.visible = true; });
+      box = visibleBox(THREE, root);
     }
-    if (!model) throw new Error("Format .bussidmod tidak valid.");
 
-    var dict = function (x) { return x && Array.isArray(x.KeyValuePairs) ? x.KeyValuePairs.filter(Boolean) : []; };
-    var getDictVal = function (d, key) {
-      var list = dict(d);
-      for (var i = 0; i < list.length; i++) if (list[i].key === key) return list[i].value;
-      return null;
-    };
-
-    var decodeEmbeddedTex = function (texData, alphaData) {
-      if (!texData || !texData.bytes || !texData.bytes.length) return null;
-      try {
-        var bytes = texData.bytes instanceof Uint8Array ? texData.bytes : new Uint8Array(texData.bytes);
-        var ktx = parseKtxHeader(bytes);
-        if (ktx) {
-          var dec = decodeKtxToRgba(ktx);
-          if (!dec) return null;
-          if (alphaData && alphaData.bytes && alphaData.bytes.length) {
-            var aktx = parseKtxHeader(alphaData.bytes instanceof Uint8Array ? alphaData.bytes : new Uint8Array(alphaData.bytes));
-            var adec = aktx ? decodeKtxToRgba(aktx) : null;
-            if (adec && adec.w === dec.w && adec.h === dec.h) {
-              for (var i = 0; i < dec.rgba.length; i += 4) dec.rgba[i + 3] = adec.rgba[i];
+    var wMinPre = wheelBottomY(THREE, root);
+    if (wMinPre !== null) {
+      var tmpB = new THREE.Box3();
+      root.traverse(function (o) {
+        if (o.isMesh && isMeshShown(o) && !(o.userData && o.userData.isWheel)) {
+          if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+          if (o.geometry.boundingBox && !o.geometry.boundingBox.isEmpty()) {
+            tmpB.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+            if (tmpB.max.y < wMinPre - 0.05) {
+              (o.parent && o.parent !== root ? o.parent : o).visible = false;
             }
           }
-          var dt = new THREE.DataTexture(dec.rgba, dec.w, dec.h, THREE.RGBAFormat);
-          dt.colorSpace = THREE.SRGBColorSpace;
-          dt.wrapS = dt.wrapT = THREE.RepeatWrapping;
-          dt.flipY = false;
-          dt.generateMipmaps = true;
-          dt.minFilter = THREE.LinearMipmapLinearFilter;
-          dt.magFilter = THREE.LinearFilter;
-          dt.needsUpdate = true;
-          return dt;
         }
-        var blobUrl = URL.createObjectURL(new Blob([bytes]));
-        var tex = new THREE.TextureLoader().load(blobUrl, function () { URL.revokeObjectURL(blobUrl); });
-        tex.flipY = true;
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-        return tex;
-      } catch (e) { return null; }
-    };
+      });
+      box = visibleBox(THREE, root);
+    }
 
-    var makeGlassTex = function (texData, c) {
-      var cv = document.createElement("canvas"); cv.width = cv.height = 1;
-      var ctx = cv.getContext("2d");
-      var tint = "rgba(" + Math.round(c.x * 255) + "," + Math.round(c.y * 255) + "," + Math.round(c.z * 255) + "," + Math.min(Math.max(c.w, 0.24), 0.42) + ")";
-      ctx.fillStyle = tint; ctx.fillRect(0, 0, 1, 1);
-      var tex = new THREE.CanvasTexture(cv);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-      if (typeof createImageBitmap === "function") {
-        createImageBitmap(new Blob([new Uint8Array(texData.bytes)])).then(function (img) {
-          cv.width = img.width; cv.height = img.height;
-          ctx.fillStyle = tint; ctx.fillRect(0, 0, cv.width, cv.height);
-          ctx.drawImage(img, 0, 0);
-          tex.dispose(); tex.needsUpdate = true;
-        }).catch(function () {});
+    var size = box.getSize(new THREE.Vector3());
+    var ctr = box.getCenter(new THREE.Vector3());
+    var wMinY = wheelBottomY(THREE, root);
+    var floorY = (wMinY !== null && Math.abs(wMinY - box.min.y) < size.y * 0.35) ? wMinY : box.min.y;
+    var baseY = -floorY;
+    root.position.set(-ctr.x, baseY, -ctr.z);
+    root.updateMatrixWorld(true);
+
+    var finalBox = visibleBox(THREE, root);
+    var finalCenter = finalBox.getCenter(new THREE.Vector3());
+    var radius = Math.max(size.x, size.y, size.z) || 4.5;
+    return {
+      box: finalBox,
+      size: size,
+      center: finalCenter,
+      radius: radius,
+      baseY: baseY,
+      baseX: -ctr.x,
+      baseZ: -ctr.z
+    };
+  }
+
+  function disposeObject3D(root, keepTex) {
+    if (!root) return;
+    var mats = new Set(), texs = new Set();
+    root.traverse(function (o) {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) {
+          if (m) mats.add(m);
+        });
       }
-      return tex;
-    };
+    });
+    if (root.userData && root.userData.texCache) {
+      root.userData.texCache.forEach(function (t) { if (t && t.isTexture) texs.add(t); });
+    }
+    mats.forEach(function (m) {
+      if (m._origState && m._origState.map) texs.add(m._origState.map);
+      if (m._glassLivTex) texs.add(m._glassLivTex);
+      ["map", "emissiveMap", "alphaMap", "bumpMap", "roughnessMap", "normalMap"].forEach(function (k) {
+        if (m[k] && m[k].isTexture) texs.add(m[k]);
+      });
+      m.dispose();
+    });
+    texs.forEach(function (t) { if (t !== keepTex) t.dispose(); });
+  }
 
-    var partByName = new Map(dict(vdata && vdata.parts).map(function (e) { return [e.key, e.value]; }));
-    var isHidden = function (name) {
-      var part = partByName.get(name);
-      if (!part) return /^(cube|plane|collider|hitbox|rg)(\.\d+)?$/i.test(name);
-      var type = getDictVal(part.enums, "partType");
-      return type === "RainGlass" || type === "Collider" || getDictVal(part.enums, "lodType") === "AlwaysHidden";
-    };
-    var isWheelPart = function (name) {
-      var part = partByName.get(name);
-      if (part && getDictVal(part.enums, "partType") === "Wheel") return true;
-      return /^(wheel|wfl|wfr|wrl|wrr|wml|wmr|roda|ban)/i.test(name || "");
-    };
+  var BODY_RE = /body|bodi|livery|paint|caros|exterior|carpaint|chassis.?skin/i;
+  var NOT_BODY_RE = /glass|kaca|window|windscreen|windshield|lamp|light|glow|mirror|ban|tyre|tire|wheel|rim|chrome/i;
 
-    var meshById = new Map(dict(model.meshes).map(function (e) { return [e.key, e.value]; }));
-    var matById = new Map(dict(model.materials).map(function (e) { return [e.key, e.value]; }));
-    var texById = new Map(dict(model.textures).map(function (e) { return [e.key, e.value]; }));
-    var alphaById = new Map(dict(model.alphaTextures).map(function (e) { return [e.key, e.value]; }));
-    var texCache = new Map();
-    var getTex = function (id) {
-      if (id === null || id === undefined || !texById.has(id)) return null;
-      if (!texCache.has(id)) texCache.set(id, decodeEmbeddedTex(texById.get(id), alphaById.get(id)));
-      return texCache.get(id);
-    };
-    var matCache = new Map();
-    var allMats = [];
-    var infoByName = new Map(dict(vdata && vdata.materials).map(function (e) { return [e.key, e.value]; }));
-    var fileName = function (x) { return String(x || "").split(/[\\/]/).pop().toLowerCase(); };
-    var livPart = partByName.get("_LiveryTexture");
-    var livName = fileName(livPart && getDictVal(livPart.strings, "liveryTextureName"));
-    var hasLiveryData = false;
+  function buildBussidGroupAsync(THREE, renderer, buf, opts) {
+    var options = opts || {};
+    var flipV = !!options.flipV;
+    var sssOn = options.sssOn !== false;
 
-    var getMat = function (id) {
-      if (matCache.has(id)) return matCache.get(id);
-      var md = matById.get(id), nm = (md && md.name) || ("mat" + id), sh = (md && md.shaderName) || "";
-      var cv = md ? getDictVal(md.colors, "_Color") : null;
-      var col = new THREE.Color(0xd9e0e8);
-      if (cv) col.setRGB(cv.x, cv.y, cv.z, THREE.SRGBColorSpace);
-      var alpha = (cv && typeof cv.w === "number") ? cv.w : 1;
-      var mainTexId = md ? getDictVal(md.textures, "_MainTex") : null;
-      var glowTexId = md ? getDictVal(md.textures, "_GlowTex") : null;
-      var mainTexMeta = (mainTexId !== null && mainTexId !== undefined) ? texById.get(mainTexId) : null;
-      var mainTexName = fileName(mainTexMeta && mainTexMeta.nameLCase);
-      var info = infoByName.get(nm);
-      var refl = info ? getDictVal(info.floats, "Reflections") : null;
-      var isLivery = !!(livName && ((info && fileName(getDictVal(info.strings, "DiffuseTexture")) === livName) || mainTexName === livName));
-      var isGlass = sh ? /glass|transparent/i.test(sh) : /glass|transparent|window|kaca/i.test(nm);
-      var isCar = !isGlass && (/carpaint/i.test(sh) || (/body|bodi|livery|paint|caros|exterior|carpaint/i.test(nm) && !/glass|kaca|window|lamp|light|glow|mirror|ban|tyre|tire|wheel|rim|chrome/i.test(nm)));
-      var isLamp = !isGlass && /glow|lamp/i.test(sh);
-      var isChrome = /chrome|velg|rim|stainless|exhaust|knalpot/i.test(nm) && !isLivery;
-      var m;
+    return new Promise(function (resolve, reject) {
+      try {
+        var u = new Uint8Array(buf), pos = 0, model = null, vdata = null;
+        while (pos >= 0 && pos < u.length) {
+          var r = null;
+          try { r = parseNRBF(u, pos); } catch (e) { r = null; }
+          if (r) {
+            if (r.root && r.root.__class === "VehicleData") vdata = r.root;
+            if (r.root && r.root.__class === "ModelFile.MFModel") { model = r.root; break; }
+            pos = findMagic(u, r.end);
+          } else {
+            pos = findMagic(u, pos + 1);
+          }
+        }
+        if (!model) throw new Error("Format .bussidmod tidak valid.");
 
-      if (isGlass) {
-        var raw = texById.get(mainTexId);
-        var isKtx = raw && raw.bytes && raw.bytes[0] === 0xAB;
-        var gmap = (raw && raw.bytes && !isKtx) ? makeGlassTex(raw, cv || { x: 0.1, y: 0.1, z: 0.1, w: 0.35 }) : getTex(mainTexId);
-        m = new THREE.MeshPhysicalMaterial({
-          color: (raw && !isKtx) ? 0xffffff : col,
-          map: gmap || null,
-          opacity: (raw && !isKtx) ? 1 : Math.min(Math.max(alpha, 0.24), 0.42),
-          roughness: 0.07, metalness: 0, clearcoat: 1.0, clearcoatRoughness: 0.05,
-          envMapIntensity: 1.25, transparent: true, depthWrite: false, side: THREE.DoubleSide
-        });
-        if (alpha <= 0.001) m.visible = false;
-      } else if (isLamp) {
-        var lmap = getTex(mainTexId);
-        var gTex = (glowTexId !== null && glowTexId !== undefined) ? getTex(glowTexId) : lmap;
-        m = new THREE.MeshPhysicalMaterial({
-          color: lmap ? 0xffffff : col,
-          map: lmap || null,
-          roughness: 0.28, metalness: 0, clearcoat: 0.45,
-          emissive: new THREE.Color(0xffffff),
-          emissiveMap: gTex || null,
-          emissiveIntensity: (glowTexId !== null && glowTexId !== undefined) ? 0.55 : 0.38,
-          sheen: 0.2, sheenColor: col
-        });
-        m._baseSheen = 0.2;
-        if (alpha === 0) m.visible = false;
-      } else if (isCar) {
-        var cmap = getTex(mainTexId);
-        var baseSheen = /carpaint/i.test(sh) ? 0.26 : 0.18;
-        m = new THREE.MeshPhysicalMaterial({
-          color: cmap ? 0xffffff : col,
-          map: cmap || null,
-          roughness: isChrome ? 0.15 : 0.25,
-          metalness: isChrome ? 0.82 : 0.12,
-          clearcoat: 0.85,
-          clearcoatRoughness: 0.08,
-          sheen: baseSheen,
-          sheenRoughness: 0.38,
-          sheenColor: new THREE.Color(0xdbeafe),
-          envMapIntensity: isChrome ? 1.35 : 1.05
-        });
-        m._baseSheen = baseSheen;
-        if (alpha === 0) m.visible = false;
-      } else {
-        var map = getTex(mainTexId);
-        var hasAlpha = (mainTexId !== null && mainTexId !== undefined && alphaById.has(mainTexId)) || alpha < 0.99;
-        m = new THREE.MeshStandardMaterial({
-          color: map ? 0xffffff : col,
-          map: map || null,
-          roughness: isChrome ? 0.16 : 0.45,
-          metalness: (refl !== null ? refl >= 0.5 : isChrome) ? 0.85 : 0.08,
-          transparent: hasAlpha,
-          opacity: alpha < 0.99 ? alpha : 1,
-          alphaTest: hasAlpha ? 0.05 : 0,
-          side: hasAlpha ? THREE.DoubleSide : THREE.FrontSide
-        });
-        if (alpha === 0) m.visible = false;
-      }
-      m.name = nm;
-      if (isGlass) { m._isGlass = true; m._tint = cv || { x: 0.1, y: 0.1, z: 0.1, w: 0.35 }; }
-      if (isLivery) { m._isLivery = true; hasLiveryData = true; }
-      matCache.set(id, m);
-      allMats.push(m);
-      return m;
-    };
+        var dict = function (x) { return x && Array.isArray(x.KeyValuePairs) ? x.KeyValuePairs.filter(Boolean) : []; };
+        var getDictVal = function (d, key) {
+          var list = dict(d);
+          for (var i = 0; i < list.length; i++) if (list[i].key === key) return list[i].value;
+          return null;
+        };
+        var kvOf = function (d) {
+          var o = {}, list = dict(d);
+          for (var i = 0; i < list.length; i++) o[list[i].key] = list[i].value;
+          return o;
+        };
 
-    var root = new THREE.Group();
-    var buildNode = function (go, wheelAnc) {
-      var obj = new THREE.Object3D(); root.add(obj); obj.name = go.name || "node";
-      var p = go.position, q = go.rotation, s = go.localScale;
-      var isWheel = !!(wheelAnc || isWheelPart(obj.name));
-      obj.position.set(-p.x, p.y, p.z);
-      obj.quaternion.set(q.x, -q.y, -q.z, q.w);
-      obj.scale.set(s.x, s.y, s.z);
-      if (isHidden(obj.name)) obj.visible = false;
-      if (go.meshId && meshById.has(go.meshId)) {
-        var md = meshById.get(go.meshId);
-        if (md && md.vertices) {
+        var partByName = new Map(dict(vdata && vdata.parts).map(function (e) { return [e.key, e.value]; }));
+        var isHiddenPart = function (name) {
+          var part = partByName.get(name);
+          if (!part) return /^(cube|plane|collider|hitbox|rg)(\.\d+)?$/i.test(name);
+          var type = getDictVal(part.enums, "partType");
+          return type === "RainGlass" || type === "Collider" || getDictVal(part.enums, "lodType") === "AlwaysHidden";
+        };
+        var isWheelPart = function (name) {
+          var part = partByName.get(name);
+          if (part && getDictVal(part.enums, "partType") === "Wheel") return true;
+          return /^(wheel|wfl|wfr|wrl|wrr|wml|wmr|roda|ban)/i.test(name || "");
+        };
+
+        var meshById = new Map(dict(model.meshes).map(function (e) { return [e.key, e.value]; }));
+        var matById = new Map(dict(model.materials).map(function (e) { return [e.key, e.value]; }));
+        var texById = new Map(dict(model.textures).map(function (e) { return [e.key, e.value]; }));
+        var alphaById = new Map(dict(model.alphaTextures).map(function (e) { return [e.key, e.value]; }));
+        var infoByName = new Map(dict(vdata && vdata.materials).map(function (e) { return [e.key, e.value]; }));
+
+        var fileName = function (x) { return String(x || "").split(/[\\/]/).pop().trim().toLowerCase(); };
+        var livPart = partByName.get("_LiveryTexture");
+        var livRaw = (livPart && getDictVal(livPart.strings, "liveryTextureName")) || "";
+        var declaredLivLower = livRaw.trim().toLowerCase();
+        var declaredLivFile = fileName(livRaw);
+        var hasLiveryData = false;
+
+        var rawImgCache = new Map();
+        var texCache = new Map();
+        var allMaterials = new Set();
+
+        var decodeMergedRGBA = function (id) {
+          if (rawImgCache.has(id)) return rawImgCache.get(id);
+          var t = texById.get(id);
+          if (!t || !t.bytes || !t.bytes.length) {
+            rawImgCache.set(id, Promise.resolve(null));
+            return rawImgCache.get(id);
+          }
+          var bytes = t.bytes instanceof Uint8Array ? t.bytes : new Uint8Array(t.bytes);
+          var p = decodeAnyTexture(bytes).then(function (img) {
+            if (!img) return null;
+            var a = alphaById.get(id);
+            if (a && a.bytes && a.bytes.length) {
+              var abytes = a.bytes instanceof Uint8Array ? a.bytes : new Uint8Array(a.bytes);
+              return decodeAnyTexture(abytes).then(function (al) {
+                var hasAlpha = false;
+                if (al && al.w === img.w && al.h === img.h) {
+                  for (var i = 0; i < img.w * img.h; i++) img.rgba[i * 4 + 3] = al.rgba[i * 4];
+                  hasAlpha = true;
+                }
+                return { w: img.w, h: img.h, rgba: img.rgba, hasAlpha: hasAlpha, name: (t.nameLCase || "").toLowerCase() };
+              }).catch(function () {
+                return { w: img.w, h: img.h, rgba: img.rgba, hasAlpha: false, name: (t.nameLCase || "").toLowerCase() };
+              });
+            }
+            var hasA = false;
+            for (var j = 3; j < img.rgba.length; j += 64) {
+              if (img.rgba[j] < 250) { hasA = true; break; }
+            }
+            return { w: img.w, h: img.h, rgba: img.rgba, hasAlpha: hasA, name: (t.nameLCase || "").toLowerCase() };
+          }).catch(function () { return null; });
+          rawImgCache.set(id, p);
+          return p;
+        };
+
+        var getTexture = function (id) {
+          if (id === null || id === undefined || !texById.has(id)) return Promise.resolve(null);
+          if (texCache.has(id)) return Promise.resolve(texCache.get(id));
+          return decodeMergedRGBA(id).then(function (img) {
+            if (!img) return null;
+            if (texCache.has(id)) return texCache.get(id);
+            var tex = new THREE.DataTexture(img.rgba, img.w, img.h, THREE.RGBAFormat);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+            tex.magFilter = THREE.LinearFilter;
+            tex.minFilter = THREE.LinearMipmapLinearFilter;
+            tex.generateMipmaps = true;
+            if (renderer && renderer.capabilities) tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+            tex.flipY = false;
+            tex.userData = { hasAlpha: img.hasAlpha, name: img.name };
+            if (flipV) { tex.repeat.y = -1; tex.offset.y = 1; }
+            tex.needsUpdate = true;
+            texCache.set(id, tex);
+            return tex;
+          });
+        };
+
+        var matPromiseCache = new Map();
+        var getMat = function (id) {
+          if (matPromiseCache.has(id)) return matPromiseCache.get(id);
+          var md = matById.get(id);
+          if (!md) {
+            var fb = new THREE.MeshStandardMaterial({ color: 0xbbbbbb, roughness: 0.6 });
+            allMaterials.add(fb);
+            var fbp = Promise.resolve(fb);
+            matPromiseCache.set(id, fbp);
+            return fbp;
+          }
+
+          var nm = md.name || ("mat" + id), sh = md.shaderName || "";
+          var cols = kvOf(md.colors), fl = kvOf(md.floats), tx = kvOf(md.textures);
+          var c = cols._Color || { x: 1, y: 1, z: 1, w: 1 };
+          var alpha = typeof c.w === "number" ? c.w : 1;
+          var refl = fl._ReflStrength !== undefined ? fl._ReflStrength : 0.12;
+          var smooth = fl._ReflSmoothness !== undefined ? fl._ReflSmoothness : 0.5;
+          var mainTexId = tx._MainTex !== undefined ? tx._MainTex : null;
+
+          var info = infoByName.get(nm);
+          var infoRefl = info ? getDictVal(info.floats, "Reflections") : null;
+          var infoDiff = info ? fileName(getDictVal(info.strings, "DiffuseTexture")) : "";
+
+          var mainTexMeta = mainTexId !== null ? texById.get(mainTexId) : null;
+          var mainTexName = ((mainTexMeta && mainTexMeta.nameLCase) || "").trim().toLowerCase();
+          var matchesByMeta = !!(declaredLivLower && (mainTexName === declaredLivLower || fileName(mainTexName) === declaredLivFile));
+          var matchesByInfo = !!(declaredLivFile && infoDiff && infoDiff === declaredLivFile);
+          var isLivery = matchesByMeta || matchesByInfo;
+
+          var isGlass = sh ? /glass|transparent/i.test(sh) : /glass|transparent|window|kaca/i.test(nm);
+          var isCar = !isGlass && /carpaint/i.test(sh);
+          var isLamp = !isGlass && /glow|lamp/i.test(sh);
+          var isBusBody = !isGlass && !isCar && !isLamp && BODY_RE.test(nm) && !NOT_BODY_RE.test(nm);
+
+          var col = new THREE.Color(0xd9e0e8);
+          if (cols._Color) col.setRGB(c.x, c.y, c.z, THREE.SRGBColorSpace);
+
+          var finishMat = function (m) {
+            m.name = nm;
+            if (isLivery) { m._isLivery = true; hasLiveryData = true; }
+            allMaterials.add(m);
+            return m;
+          };
+
+          var mp;
+          if (isCar || isBusBody) {
+            mp = getTexture(mainTexId).then(function (mainTex) {
+              var isChromeCarpaint = (/chrome|velg|rim|stainless/i.test(nm) || (infoRefl !== null && infoRefl >= 0.7)) && !isLivery;
+              var baseSheen = isCar ? 0.28 : 0.18;
+              var m = new THREE.MeshPhysicalMaterial({
+                color: mainTex ? 0xffffff : col,
+                map: mainTex || null,
+                roughness: isChromeCarpaint ? 0.15 : (isCar ? 0.24 : 0.32),
+                metalness: isChromeCarpaint ? 0.82 : (isCar ? 0.16 : 0.06),
+                clearcoat: isCar ? 0.95 : 0.62,
+                clearcoatRoughness: isCar ? 0.07 : 0.13,
+                sheen: sssOn ? baseSheen : 0,
+                sheenRoughness: 0.38,
+                sheenColor: new THREE.Color(0xdbeafe),
+                envMapIntensity: isChromeCarpaint ? 1.3 : 1.05
+              });
+              m.userData.baseSheen = baseSheen;
+              if (!declaredLivFile && isCar && !isChromeCarpaint) { m._isLivery = true; hasLiveryData = true; }
+              return finishMat(m);
+            });
+          } else if (isGlass) {
+            var glassTint = { x: c.x, y: c.y, z: c.z, w: alpha };
+            mp = (mainTexId !== null && alpha > 0.001 ? decodeMergedRGBA(mainTexId) : Promise.resolve(null)).then(function (dec) {
+              if (dec && dec.hasAlpha) {
+                var gmap = makeCompositeGlassDataTex(THREE, renderer, dec, glassTint, flipV);
+                texCache.set("glass_" + id, gmap);
+                return { gmap: gmap, composite: true };
+              }
+              if (dec) {
+                return getTexture(mainTexId).then(function (t) { return { gmap: t, composite: false }; });
+              }
+              return { gmap: null, composite: false };
+            }).then(function ( gRes ) {
+              var m = new THREE.MeshPhysicalMaterial({
+                color: gRes.composite ? 0xffffff : col,
+                map: gRes.gmap || null,
+                opacity: gRes.composite ? 1 : Math.min(Math.max(alpha, 0.24), 0.42),
+                roughness: 0.07,
+                metalness: 0.0,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.05,
+                envMapIntensity: 1.25,
+                transparent: true,
+                depthWrite: false,
+                side: THREE.DoubleSide
+              });
+              if (alpha <= 0.001) m.visible = false;
+              m._isGlass = true;
+              m._tint = glassTint;
+              m.userData.noCast = true;
+              m.userData.isGlass = true;
+              return finishMat(m);
+            });
+          } else if (isLamp) {
+            var glowId = tx._GlowTex !== undefined ? tx._GlowTex : null;
+            mp = Promise.all([getTexture(mainTexId), glowId !== null ? getTexture(glowId) : Promise.resolve(null)]).then(function (pair) {
+              var mainTex = pair[0], glowTex = pair[1] || mainTex;
+              var m = new THREE.MeshPhysicalMaterial({
+                color: mainTex ? 0xffffff : col,
+                map: mainTex || null,
+                roughness: 0.28,
+                metalness: 0.0,
+                clearcoat: 0.45,
+                emissive: 0xffffff,
+                emissiveMap: glowTex || null,
+                emissiveIntensity: glowId !== null ? 0.55 : 0.38,
+                sheen: sssOn ? 0.22 : 0,
+                sheenColor: col
+              });
+              m.userData.baseSheen = 0.22;
+              if (alpha === 0) m.visible = false;
+              return finishMat(m);
+            });
+          } else {
+            mp = getTexture(mainTexId).then(function (mainTex) {
+              var hasAlpha = !!(mainTex && mainTex.userData && mainTex.userData.hasAlpha) || alpha < 0.99;
+              var isChrome = (infoRefl !== null ? infoRefl >= 0.5 : /chrome|metal|velg|rim|stainless|exhaust|knalpot/i.test(nm));
+              var m = new THREE.MeshStandardMaterial({
+                color: mainTex ? 0xffffff : col,
+                map: mainTex || null,
+                roughness: isChrome ? 0.18 : THREE.MathUtils.clamp(1 - smooth * 0.75, 0.28, 0.92),
+                metalness: isChrome ? 0.85 : 0.08,
+                envMapIntensity: isChrome ? 1.3 : (0.55 + refl * 2.2),
+                transparent: hasAlpha,
+                opacity: alpha < 0.99 ? alpha : 1,
+                alphaTest: hasAlpha ? 0.05 : 0,
+                side: hasAlpha ? THREE.DoubleSide : THREE.FrontSide
+              });
+              if (alpha === 0) m.visible = false;
+              return finishMat(m);
+            });
+          }
+
+          matPromiseCache.set(id, mp);
+          return mp;
+        };
+
+        var geoCache = new Map();
+        var getGeometry = function (id) {
+          if (geoCache.has(id)) return geoCache.get(id);
+          var md = meshById.get(id);
+          if (!md || !md.vertices) return null;
           var g = new THREE.BufferGeometry(), n = md.vertices.length / 3;
           var pv = new Float32Array(md.vertices);
           for (var i = 0; i < n; i++) pv[i * 3] = -pv[i * 3];
@@ -745,6 +926,7 @@
             g.setAttribute("normal", new THREE.BufferAttribute(nr, 3));
           }
           if (md.uv1 && md.uv1.length === n * 2) g.setAttribute("uv", new THREE.BufferAttribute(md.uv1, 2));
+          if (md.uv2 && md.uv2.length === n * 2) g.setAttribute("uv1", new THREE.BufferAttribute(md.uv2, 2));
           var subs = md.submeshes || [], tot = 0;
           subs.forEach(function (sb) { if (sb && sb.triangles) tot += sb.triangles.length; });
           var idx = new Uint32Array(tot), o = 0;
@@ -756,26 +938,68 @@
           });
           g.setIndex(new THREE.BufferAttribute(idx, 1));
           sanitizeGeometry(g);
-          var ids = go.materialsIds ? Array.from(go.materialsIds) : [];
-          var nG = g.groups.reduce(function (a, gr) { return Math.max(a, gr.materialIndex + 1); }, 1);
-          var mats = [];
-          for (var mi = 0; mi < nG; mi++) mats.push(getMat(ids[Math.min(mi, ids.length - 1)] || 0));
-          var mesh = new THREE.Mesh(g, mats.length === 1 ? mats[0] : mats);
-          mesh.name = obj.name;
-          mesh.userData.isWheel = isWheel;
-          mesh.castShadow = !mats.some(function (mt) { return mt && (mt._isGlass || mt.transparent); });
-          mesh.receiveShadow = true;
-          if (mats.some(function (mt) { return mt && mt._isGlass; })) mesh.renderOrder = 2;
-          obj.add(mesh);
-        }
+          geoCache.set(id, g);
+          return g;
+        };
+
+        var root = new THREE.Group();
+        var pending = [];
+        var buildNode = function (go, hiddenAncestor, wheelAncestor) {
+          var obj = new THREE.Object3D();
+          root.add(obj);
+          obj.name = go.name || "node";
+          var p = go.position, q = go.rotation, s = go.localScale;
+          obj.position.set(-p.x, p.y, p.z);
+          obj.quaternion.set(q.x, -q.y, -q.z, q.w);
+          obj.scale.set(s.x, s.y, s.z);
+
+          var hidden = !!(hiddenAncestor || isHiddenPart(obj.name));
+          var isWheel = !!(wheelAncestor || isWheelPart(obj.name));
+          if (hidden) obj.visible = false;
+
+          if (go.meshId && meshById.has(go.meshId)) {
+            var g = getGeometry(go.meshId);
+            if (g) {
+              var ids = go.materialsIds ? Array.from(go.materialsIds) : [];
+              var nG = g.groups.reduce(function (a, gr) { return Math.max(a, gr.materialIndex + 1); }, 1);
+              var matPs = [];
+              for (var mi = 0; mi < nG; mi++) matPs.push(getMat(ids[Math.min(mi, ids.length - 1)] || 0));
+              pending.push(Promise.all(matPs).then(function (mats) {
+                var isFakeShadow = /fake.?shadow/i.test(obj.name);
+                if (isFakeShadow) {
+                  mats.forEach(function (mt) { if (mt && mt.transparent) mt.depthWrite = false; });
+                }
+                var mesh = new THREE.Mesh(g, mats.length === 1 ? mats[0] : mats);
+                mesh.name = obj.name;
+                mesh.userData.isWheel = isWheel;
+                mesh.castShadow = !isFakeShadow && !mats.some(function (mt) { return mt && (mt.userData.noCast || mt.transparent); });
+                mesh.receiveShadow = !isFakeShadow;
+                if (mats.some(function (mt) { return mt && mt._isGlass; })) mesh.renderOrder = 2;
+                obj.add(mesh);
+              }));
+            }
+          }
+          if (go.children && go.children._items) {
+            for (var c = 0; c < go.children._size; c++) {
+              if (go.children._items[c]) buildNode(go.children._items[c], hidden, isWheel);
+            }
+          }
+        };
+
+        dict(model.gameObjects).forEach(function (e) { buildNode(e.value, false, false); });
+
+        Promise.all(pending).then(function () {
+          root.userData = {
+            hasLiveryData: hasLiveryData,
+            texCache: texCache,
+            allMaterials: allMaterials
+          };
+          resolve(root);
+        }).catch(reject);
+      } catch (err) {
+        reject(err);
       }
-      if (go.children && go.children._items) {
-        for (var c = 0; c < go.children._size; c++) if (go.children._items[c]) buildNode(go.children._items[c], isWheel);
-      }
-    };
-    dict(model.gameObjects).forEach(function (e) { buildNode(e.value, false); });
-    root.userData = { hasLiveryData: hasLiveryData, allMaterials: allMats, texCache: texCache };
-    return root;
+    });
   }
 
   function saveOrigMatState(m) {
@@ -785,7 +1009,8 @@
       color: m.color ? m.color.clone() : null,
       opacity: m.opacity,
       transparent: m.transparent,
-      depthWrite: m.depthWrite
+      depthWrite: m.depthWrite,
+      polygonOffset: m.polygonOffset
     };
   }
 
@@ -795,11 +1020,15 @@
       if (!o.isMesh) return;
       (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) {
         if (!m || !m._origState) return;
+        if (m._glassLivTex) { m._glassLivTex.dispose(); m._glassLivTex = null; }
         m.map = m._origState.map;
         if (m.color && m._origState.color) m.color.copy(m._origState.color);
         m.opacity = m._origState.opacity;
         m.transparent = m._origState.transparent;
         m.depthWrite = m._origState.depthWrite;
+        m.polygonOffset = m._origState.polygonOffset;
+        m.polygonOffsetFactor = 0;
+        m.polygonOffsetUnits = 0;
         m.needsUpdate = true;
       });
     });
@@ -807,9 +1036,10 @@
 
   function applyLiveryToModel(THREE, root, tex, flipY, opts) {
     if (!root || !tex) return;
-    var o = opts || {};
-    var includeGlass = o.includeGlass !== false;
-    var flipV = !!o.flipV;
+    var options = opts || {};
+    var includeGlass = options.includeGlass !== false;
+    var flipV = !!options.flipV;
+
     restoreDefaultLivery(root);
 
     tex.flipY = !!flipY;
@@ -820,45 +1050,59 @@
     tex.needsUpdate = true;
 
     var byData = root.userData && root.userData.hasLiveryData;
-    var glassTex = null;
-    var withTint = function (c) {
-      if (glassTex) return glassTex;
+    var makeTintedGlass = function (c) {
+      var imgEl = tex.image;
+      var w = (imgEl && (imgEl.naturalWidth || imgEl.width)) || 1;
+      var h = (imgEl && (imgEl.naturalHeight || imgEl.height)) || 1;
       var cv = document.createElement("canvas");
-      cv.width = tex.image.naturalWidth || tex.image.width;
-      cv.height = tex.image.naturalHeight || tex.image.height;
+      cv.width = w; cv.height = h;
       var ctx = cv.getContext("2d");
-      ctx.fillStyle = "rgba(" + Math.round(c.x * 255) + "," + Math.round(c.y * 255) + "," + Math.round(c.z * 255) + "," + Math.min(Math.max(c.w, 0.22), 0.40) + ")";
-      ctx.fillRect(0, 0, cv.width, cv.height);
-      ctx.drawImage(tex.image, 0, 0);
-      glassTex = new THREE.CanvasTexture(cv);
-      glassTex.flipY = !!flipY;
-      glassTex.colorSpace = THREE.SRGBColorSpace;
-      glassTex.wrapS = glassTex.wrapT = THREE.RepeatWrapping;
-      glassTex.repeat.copy(tex.repeat);
-      glassTex.offset.copy(tex.offset);
-      return glassTex;
+      var tintA = Math.min(Math.max(typeof c.w === "number" ? c.w : 0.35, 0.22), 0.42);
+      ctx.fillStyle = "rgba(" + Math.round(c.x * 255) + "," + Math.round(c.y * 255) + "," + Math.round(c.z * 255) + "," + tintA + ")";
+      ctx.fillRect(0, 0, w, h);
+      if (imgEl) ctx.drawImage(imgEl, 0, 0);
+      var gt = new THREE.CanvasTexture(cv);
+      gt.flipY = !!flipY;
+      gt.colorSpace = THREE.SRGBColorSpace;
+      gt.wrapS = gt.wrapT = THREE.RepeatWrapping;
+      gt.repeat.copy(tex.repeat);
+      gt.offset.copy(tex.offset);
+      gt.needsUpdate = true;
+      return gt;
     };
 
-    root.traverse(function (node) {
-      if (!node.isMesh) return;
-      (Array.isArray(node.material) ? node.material : [node.material]).forEach(function (m) {
+    root.traverse(function (o) {
+      if (!o.isMesh) return;
+      (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) {
         if (!m) return;
         if (byData) {
           if (!m._isLivery) return;
           if (m._isGlass && !includeGlass) return;
           saveOrigMatState(m);
-          m.map = m._isGlass ? withTint(m._tint) : tex;
+          if (m._isGlass) {
+            var gt = makeTintedGlass(m._tint || { x: 0.08, y: 0.09, z: 0.10, w: 0.35 });
+            m._glassLivTex = gt;
+            m.map = gt;
+            m.opacity = 1;
+            m.transparent = true;
+            m.depthWrite = false;
+            m.polygonOffset = true;
+            m.polygonOffsetFactor = -1;
+            m.polygonOffsetUnits = -1;
+          } else {
+            m.map = tex;
+          }
           if (m.color) m.color.set(0xffffff);
-          if (m._isGlass) m.opacity = 1;
           m.needsUpdate = true;
           return;
         }
-        var mn = m.name || "", n = (node.name || "") + " " + mn;
+        var mn = m.name || "", n = (o.name || "") + " " + mn;
         if (/^glass[_\s-]?livery/i.test(mn)) {
           if (!includeGlass) return;
           saveOrigMatState(m);
-          m.map = m._tint ? withTint(m._tint) : tex;
-          m.transparent = true; m.depthWrite = false; m.needsUpdate = true;
+          var gt2 = makeTintedGlass(m._tint || { x: 0.08, y: 0.09, z: 0.10, w: 0.35 });
+          m._glassLivTex = gt2;
+          m.map = gt2; m.opacity = 1; m.transparent = true; m.depthWrite = false; m.needsUpdate = true;
         } else if (/^body[_\s-]?livery/i.test(mn) || (/body|bodi|livery|paint|exterior|caros|carpaint|chassis/i.test(n) && !/glass|kaca|window|lamp|light|ban|tyre|tire|wheel|rim|chrome|rain/i.test(n))) {
           saveOrigMatState(m);
           m.map = tex; if (m.color) m.color.set(0xffffff); m.needsUpdate = true;
@@ -1273,11 +1517,12 @@
             return new T.GLTFLoader().parseAsync(b, "");
           }).then(function (g) {
             if (!g || id !== runId) return;
-            if (curM) scene.remove(curM.root);
+            if (curM) { scene.remove(curM.root); disposeObject3D(curM.root); }
+            g.scene.traverse(function (o) { if (o.isMesh) sanitizeGeometry(o.geometry); });
             scene.add(g.scene); curM = { key: key, root: g.scene };
-            var aligned = cleanAndAlignModel(T.THREE, g.scene);
-            var r = Math.max(aligned.size.x, aligned.size.y, aligned.size.z) || 1;
-            camera.position.set(r * 1.1, r * 0.55, r * 1.25); controls.target.set(0, aligned.size.y * 0.4, 0); controls.update();
+            var bnd = prepareModelBounds(T.THREE, g.scene);
+            var r = bnd.radius || 1;
+            camera.position.set(r * 1.1, r * 0.55, r * 1.25); controls.target.set(0, bnd.size.y * 0.4, 0); controls.update();
             sun.position.set(r * 1.4, r * 2.5, r * 1.1);
           });
         }).then(function () {
@@ -1486,12 +1731,12 @@
     }
 
     function fitAndPlace(root) {
-      if (modelRoot) scene.remove(modelRoot);
+      if (modelRoot) { scene.remove(modelRoot); disposeObject3D(modelRoot, livTex); }
       modelRoot = root; scene.add(root);
-      var aligned = cleanAndAlignModel(T.THREE, root);
-      var r = Math.max(aligned.size.x, aligned.size.y, aligned.size.z) || 1;
-      var c2 = aligned.center;
-      camera.near = Math.max(r / 1000, 0.02); camera.far = Math.max(r * 200, 1000); camera.updateProjectionMatrix();
+      var bnd = prepareModelBounds(T.THREE, root);
+      var r = bnd.radius || 1;
+      var c2 = bnd.center;
+      camera.near = Math.max(r / 1000, 0.01); camera.far = Math.max(r * 200, 1000); camera.updateProjectionMatrix();
       homeCam = { p: new T.THREE.Vector3(c2.x + r * 0.95, c2.y + r * 0.45, c2.z + r * 1.15), t: c2.clone() };
       camera.position.copy(homeCam.p); controls.target.copy(homeCam.t); controls.update();
     }
@@ -1524,8 +1769,15 @@
             var u = new Uint8Array(buf, 0, Math.min(4, buf.byteLength));
             var isGlb = String.fromCharCode(u[0], u[1], u[2], u[3]) === "glTF";
             isBussid = !isGlb;
-            if (isGlb) return new T.GLTFLoader().parseAsync(buf, "").then(function (g) { fitAndPlace(g.scene); });
-            fitAndPlace(buildBussidGroup(T.THREE, buf));
+            if (isGlb) {
+              return new T.GLTFLoader().parseAsync(buf, "").then(function (g) {
+                g.scene.traverse(function (o) { if (o.isMesh) sanitizeGeometry(o.geometry); });
+                fitAndPlace(g.scene);
+              });
+            }
+            return buildBussidGroupAsync(T.THREE, renderer, buf).then(function (grp) {
+              fitAndPlace(grp);
+            });
           });
         });
       }).then(function () {
@@ -1569,37 +1821,16 @@
   }
 
   // =========================================================
-  // 3. SR MOD VIEWER (#srMasterApp) — .bussidmod & .glb + Panorama 360 HDRI PBR
+  // 3. SR MOD VIEWER (#srMasterApp) — Support .bussidmod & .glb
+  //    + Download Progress % + 360° HDRI Panorama & PBR Gear Menu
   // =========================================================
   var HDRI_PRESETS = {
     parkiran: { label: "Parkiran Taman", slug: "park_parking", fogHex: 0xcbd8e4, baseRot: 145 },
-    sawah:    { label: "Jalan & Sawah", slug: "rural_asphalt_road", fogHex: 0xcfdce8, baseRot: 12 },
-    gunung:   { label: "Gunung & Awan", slug: "alps_field", fogHex: 0xc7d8ea, baseRot: 195 },
-    hutan:    { label: "Hutan Rindang", slug: "forest_slope", fogHex: 0xbac7b8, baseRot: 40 },
-    padang:   { label: "Padang Rumput Pedesaan", slug: "meadow_2", fogHex: 0xd1dfec, baseRot: 90 }
+    sawah:    { label: "Jalan & Sawah",  slug: "rural_asphalt_road", fogHex: 0xcfdce8, baseRot: 12 },
+    gunung:   { label: "Gunung & Awan",  slug: "alps_field", fogHex: 0xc7d8ea, baseRot: 195 },
+    hutan:    { label: "Hutan Rindang",  slug: "forest_slope", fogHex: 0xbac7b8, baseRot: 40 },
+    padang:   { label: "Padang Rumput",  slug: "meadow_2", fogHex: 0xd1dfec, baseRot: 90 }
   };
-
-  function hash2(x, y, seed) {
-    var s = seed || 1337;
-    var n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 1442695041);
-    n = (n ^ (n >>> 13)) * 1274126177;
-    return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
-  }
-  function valueNoise2D(x, y, seed) {
-    var xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
-    var u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
-    var a = hash2(xi, yi, seed), b = hash2(xi + 1, yi, seed);
-    var c = hash2(xi, yi + 1, seed), d = hash2(xi + 1, yi + 1, seed);
-    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
-  }
-  function fbm2D(x, y, octaves, seed) {
-    var val = 0, amp = 0.5, freq = 1, norm = 0, oct = octaves || 3, sd = seed || 1337;
-    for (var i = 0; i < oct; i++) {
-      val += valueNoise2D(x * freq, y * freq, sd + i * 97) * amp;
-      norm += amp; amp *= 0.5; freq *= 2.0;
-    }
-    return val / norm;
-  }
 
   function initSrModViewer() {
     var mount = document.getElementById("srMasterApp");
@@ -1612,55 +1843,83 @@
     var mode3d = data.default3d !== false;
     var useLivery = false;
     var hideModeBtn = false;
-    var gearOpen = false;
-    var panoActive = false;
     var customLiv = null;
     var customFileUrl = "";
     var lastCustomSrc = "";
+
+    var panoEnabled = false;
+    var gearOpen = false;
+    var isLoading3d = false;
+    var activeAngle = "front";
+    var currentSceneKey = "parkiran";
 
     if (!document.getElementById("srLivExtraCss")) {
       var st = document.createElement("style");
       st.id = "srLivExtraCss";
       st.textContent =
-        ".sr-card .sts-slider-wrapper.sr-is-full{position:fixed!important;inset:0!important;z-index:9999!important;width:100vw!important;height:100vh!important;max-height:none!important;aspect-ratio:auto!important;border-radius:0!important;margin:0!important;background:#0b0f15;}" +
-        "body.sr-full-lock{overflow:hidden!important;}" +
-        ".sr-card .sts3d-ctrl{left:10px!important;right:auto!important;}" +
+        ".sr-card{position:relative;}" +
+        ".sr-card .sts3d-ctrl{left:10px !important;right:auto !important;z-index:26;}" +
+        ".sr-card .sr-poster-3d{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;display:none;z-index:4;background:#111822;user-select:none;-webkit-user-drag:none;}" +
+        ".sr-card .sr-poster-3d.show{display:block;}" +
+        ".sr-card .sts3d-stage{z-index:5;opacity:0;transition:opacity .35s ease;}" +
+        ".sr-card .sts3d-stage.show{opacity:1;}" +
+        ".sr-card .sts3d-hint{left:50%;transform:translateX(-50%);bottom:10px;max-width:calc(100% - 170px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}" +
+        ".sr-card .sr-fs-btn{position:absolute;bottom:10px;left:10px;z-index:26;width:28px;height:28px;padding:0;border-radius:6px;border:1px solid rgba(148,163,184,.4);background:rgba(15,23,42,.82);backdrop-filter:blur(6px);color:#f1f5f9;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:border-color .15s,background .15s;}" +
+        ".sr-card .sr-fs-btn:hover,.sr-card .sr-fs-btn.active{border-color:#38bdf8;background:rgba(12,74,110,.92);color:#fff;}" +
+        ".sr-card .sr-load3d-btn{position:absolute;bottom:10px;right:10px;z-index:26;height:28px;padding:0 9px;border-radius:6px;border:1px solid rgba(56,189,248,.65);background:rgba(3,105,161,.9);backdrop-filter:blur(6px);color:#f0f9ff;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:5px;cursor:pointer;box-shadow:0 3px 10px rgba(0,0,0,.35);transition:background .15s,border-color .15s;}" +
+        ".sr-card .sr-load3d-btn:hover{background:#0284c7;border-color:#7dd3fc;}" +
+        ".sr-card .sr-load3d-btn.hide{display:none !important;}" +
+        ".sr-card .sts-slider-wrapper.sr-hide-ui .sts3d-ctrl,.sr-card .sts-slider-wrapper.sr-hide-ui .sr-gear-btn,.sr-card .sts-slider-wrapper.sr-hide-ui .sr-fs-btn,.sr-card .sts-slider-wrapper.sr-hide-ui .sr-load3d-btn,.sr-card .sts-slider-wrapper.sr-hide-ui .sts-nav-btn,.sr-card .sts-slider-wrapper.sr-hide-ui .sts3d-hint,.sr-card .sts-slider-wrapper.sr-hide-ui .sr-hdri-badge{display:none !important;}" +
         ".sr-card .sr-liv-opts{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%;margin-top:8px;}" +
+        ".sr-card .sr-liv-opts.single{grid-template-columns:1fr;}" +
         ".sr-card .sr-chk-btn{display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 8px;border-radius:6px;background:#1e293b;border:1px solid #334155;color:#e2e8f0;font-size:12px;font-weight:600;cursor:pointer;user-select:none;}" +
         ".sr-card .sr-chk-btn input{margin:0;width:14px;height:14px;accent-color:#0284c7;cursor:pointer;}" +
         ".sr-card .sr-try-bar{display:grid;grid-template-columns:1fr 1fr 1fr;width:100%;margin-top:8px;border-radius:6px;overflow:hidden;border:1px solid #8b5cf6;background:#1e1b4b;}" +
         ".sr-card .sr-try-url{width:100%;height:36px;padding:0 8px;background:#1e1b4b;color:#fff;border:0;border-right:1px solid rgba(255,255,255,.2);font-size:11.5px;min-width:0;outline:none;}" +
         ".sr-card .sr-try-url::placeholder{color:#c4b5fd;opacity:.85;}" +
-        ".sr-card .sr-try-file{height:36px;padding:0 8px;background:#2e1065;color:#ede9fe;border-right:1px solid rgba(255,255,255,.2);font-size:11.5px;font-weight:600;display:flex;align-items:center;justify-content:center;cursor:pointer;min-width:0;}" +
+        ".sr-card .sr-try-file{height:36px;padding:0 8px;background:#2e1065;color:#ede9fe;border-right:1px solid rgba(255,255,255,.2);font-size:11.5px;font-weight:600;display:flex;align-items:center;justify-content:center;cursor:pointer;min-width:0;margin:0;}" +
         ".sr-card .sr-try-file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}" +
         ".sr-card .sr-try-go{height:36px;padding:0 8px;background:#7c3aed;color:#fff;border:0;font-size:12px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;text-align:center;}" +
         ".sr-card .sr-try-go:hover{background:#6d28d9;}" +
-        ".sr-card .sr-pano-btn{width:100%;margin-top:8px;min-height:38px;padding:8px 12px;border-radius:6px;border:1px solid #0284c7;background:linear-gradient(135deg,#0c4a6e,#0369a1);color:#f0f9ff;font-size:12.5px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:7px;transition:filter .15s,background .15s;}" +
-        ".sr-card .sr-pano-btn:hover{filter:brightness(1.08);}" +
-        ".sr-card .sr-pano-btn.active{background:linear-gradient(135deg,#065f46,#059669);border-color:#34d399;color:#ecfdf5;}" +
+        ".sr-card .sr-pano-bar{width:100%;margin-top:8px;}" +
+        ".sr-card .sr-pano-toggle{width:100%;min-height:38px;padding:8px 12px;border-radius:6px;border:1px solid #0284c7;background:linear-gradient(135deg,#0f172a,#0c4a6e);color:#f0f9ff;font-size:12.5px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;transition:background .15s,border-color .15s,box-shadow .15s;}" +
+        ".sr-card .sr-pano-toggle:hover{background:linear-gradient(135deg,#1e293b,#0369a1);border-color:#38bdf8;}" +
+        ".sr-card .sr-pano-toggle.active{background:linear-gradient(135deg,#064e3b,#047857);border-color:#34d399;color:#ecfdf5;box-shadow:0 0 0 1px rgba(52,211,153,.25);}" +
         ".sr-card .sr-prog-wrap{width:180px;max-width:75%;height:6px;background:rgba(255,255,255,.2);border-radius:99px;overflow:hidden;margin:6px auto 0;}" +
         ".sr-card .sr-prog-bar{width:0%;height:100%;background:#38bdf8;border-radius:99px;transition:width .12s linear;}" +
-        ".sr-card .sr-gear-btn{position:absolute;top:10px;right:10px;z-index:26;width:34px;height:34px;border-radius:8px;border:1px solid rgba(148,163,184,.35);background:rgba(15,23,42,.82);backdrop-filter:blur(6px);color:#f1f5f9;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:border-color .15s,background .15s;}" +
-        ".sr-card .sr-gear-btn:hover,.sr-card .sr-gear-btn.active{border-color:#38bdf8;background:rgba(12,74,110,.9);color:#fff;}" +
-        ".sr-card .sr-hdri-badge{position:absolute;bottom:34px;left:10px;z-index:24;padding:4px 10px;border-radius:999px;background:rgba(12,18,28,.82);backdrop-filter:blur(6px);border:1px solid rgba(56,189,248,.4);font-size:11px;color:#e0f2fe;pointer-events:none;display:flex;align-items:center;gap:6px;}" +
-        ".sr-card .sr-hdri-badge.hide{display:none!important;}" +
-        ".sr-card .sr-hdri-dot{width:7px;height:7px;border-radius:50%;background:#38bdf8;box-shadow:0 0 8px #38bdf8;}" +
-        ".sr-card .sr-gear-drawer{position:absolute;top:48px;right:10px;z-index:28;width:296px;max-width:calc(100% - 20px);max-height:calc(100% - 58px);overflow-y:auto;background:rgba(15,23,42,.95);backdrop-filter:blur(10px);border:1px solid rgba(148,163,184,.32);border-radius:11px;padding:10px 11px;color:#e2e8f0;font-size:11.5px;box-shadow:0 12px 30px rgba(0,0,0,.55);display:none;}" +
-        ".sr-card .sr-gear-drawer.open{display:block;}" +
-        ".sr-card .sr-gd-sec{border-top:1px solid rgba(148,163,184,.18);padding-top:8px;margin-top:8px;display:grid;gap:6px;}" +
-        ".sr-card .sr-gd-sec:first-child{border-top:0;padding-top:0;margin-top:0;}" +
-        ".sr-card .sr-gd-head{display:flex;align-items:center;justify-content:space-between;font-weight:700;font-size:12px;color:#f8fafc;}" +
-        ".sr-card .sr-gd-close{background:transparent;border:0;color:#94a3b8;font-size:16px;line-height:1;cursor:pointer;padding:0 4px;}" +
-        ".sr-card .sr-gd-grid2{display:grid;grid-template-columns:1fr 1fr;gap:5px;}" +
-        ".sr-card .sr-gd-angles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;}" +
-        ".sr-card .sr-gd-btn{min-height:29px;padding:4px 6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:11px;font-weight:600;cursor:pointer;text-align:center;display:inline-flex;align-items:center;justify-content:center;}" +
-        ".sr-card .sr-gd-btn:hover{border-color:#38bdf8;}" +
-        ".sr-card .sr-gd-btn.active{background:#0c4a6e;border-color:#38bdf8;color:#fff;}" +
-        ".sr-card .sr-gd-row{display:grid;grid-template-columns:98px minmax(0,1fr);gap:6px;align-items:center;color:#cbd5e1;font-size:11px;}" +
-        ".sr-card .sr-gd-row select{width:100%;height:27px;padding:2px 6px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#f1f5f9;font-size:11px;}" +
-        ".sr-card .sr-gd-row input[type=range]{width:100%;accent-color:#0ea5e9;margin:0;}" +
-        ".sr-card .sr-gd-chk{display:flex;align-items:center;gap:5px;font-size:11px;color:#e2e8f0;cursor:pointer;user-select:none;}" +
-        ".sr-card .sr-gd-chk input{margin:0;width:13px;height:13px;accent-color:#0ea5e9;}";
+        ".sr-card .sr-gear-btn{position:absolute;top:10px;right:10px;z-index:26;width:34px;height:34px;padding:0;border-radius:8px;border:1px solid rgba(148,163,184,.35);background:rgba(15,23,42,.82);backdrop-filter:blur(6px);color:#f1f5f9;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:border-color .15s,background .15s,transform .15s;}" +
+        ".sr-card .sr-gear-btn:hover,.sr-card .sr-gear-btn.active{border-color:#38bdf8;background:rgba(12,74,110,.92);color:#fff;}" +
+        ".sr-card .sr-hdri-badge{position:absolute;top:48px;left:10px;z-index:24;padding:4px 10px;border-radius:999px;background:rgba(12,18,28,.82);backdrop-filter:blur(6px);border:1px solid rgba(148,163,184,.3);font-size:11px;color:#e2e8f0;pointer-events:none;display:flex;align-items:center;gap:6px;max-width:calc(100% - 20px);}" +
+        ".sr-card .sr-hdri-badge.hide{display:none !important;}" +
+        ".sr-card .sr-hdri-dot{width:7px;height:7px;border-radius:50%;background:#38bdf8;box-shadow:0 0 8px #38bdf8;flex-shrink:0;}" +
+        ".sr-card .sr-gear-panel{position:absolute;top:48px;right:10px;z-index:35;width:min(320px,calc(100% - 20px));max-height:min(440px,72vh);overflow-y:auto;background:rgba(15,23,42,.96);backdrop-filter:blur(10px);border:1px solid #334155;border-radius:12px;padding:11px 12px;color:#e2e8f0;box-shadow:0 14px 34px rgba(0,0,0,.55);display:none;font-size:12px;line-height:1.4;}" +
+        ".sr-card .sr-gear-panel.open{display:block;}" +
+        ".sr-card .sr-gp-head{display:flex;align-items:center;justify-content:space-between;padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid #263244;font-weight:700;font-size:12.5px;color:#f8fafc;}" +
+        ".sr-card .sr-gp-close{background:transparent;border:0;color:#94a3b8;font-size:18px;line-height:1;cursor:pointer;padding:0 4px;}" +
+        ".sr-card .sr-gp-close:hover{color:#fff;}" +
+        ".sr-card .sr-gp-sec{padding:8px 0;border-bottom:1px solid #1e293b;display:grid;gap:7px;}" +
+        ".sr-card .sr-gp-sec:last-child{border-bottom:0;padding-bottom:2px;}" +
+        ".sr-card .sr-gp-title{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#38bdf8;}" +
+        ".sr-card .sr-scene-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px;}" +
+        ".sr-card .sr-sbtn{min-height:30px;padding:4px 8px;border-radius:7px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:11.5px;font-weight:600;cursor:pointer;text-align:left;}" +
+        ".sr-card .sr-sbtn:hover{border-color:#38bdf8;}" +
+        ".sr-card .sr-sbtn.active{background:#0c4a6e;border-color:#38bdf8;color:#fff;}" +
+        ".sr-card .sr-sbtn.span2{grid-column:span 2;}" +
+        ".sr-card .sr-up-pano{display:flex;align-items:center;justify-content:center;min-height:31px;padding:5px 8px;border-radius:7px;border:1px dashed #475569;background:#0f172a;color:#cbd5e1;font-size:11.5px;font-weight:600;cursor:pointer;text-align:center;margin:0;}" +
+        ".sr-card .sr-up-pano:hover{border-color:#38bdf8;color:#fff;}" +
+        ".sr-card .sr-angle-row{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;}" +
+        ".sr-card .sr-abtn{min-height:29px;padding:4px 2px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:11px;font-weight:600;cursor:pointer;display:flex;align-items:center;justify-content:center;}" +
+        ".sr-card .sr-abtn:hover,.sr-card .sr-abtn.active{background:#0c4a6e;border-color:#38bdf8;color:#fff;}" +
+        ".sr-card .sr-row{display:grid;grid-template-columns:104px minmax(0,1fr);gap:7px;align-items:center;font-size:11.5px;color:#cbd5e1;}" +
+        ".sr-card .sr-row select{width:100%;min-height:28px;padding:2px 6px;border-radius:6px;border:1px solid #334155;background:#0b111a;color:#f1f5f9;font-size:11.5px;}" +
+        ".sr-card .sr-row input[type=range]{width:100%;margin:0;accent-color:#0ea5e9;cursor:pointer;}" +
+        ".sr-card .sr-chk-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px 8px;}" +
+        ".sr-card .sr-gchk{display:flex;align-items:center;gap:5px;font-size:11.5px;color:#e2e8f0;cursor:pointer;user-select:none;margin:0;}" +
+        ".sr-card .sr-gchk input{width:13px;height:13px;margin:0;accent-color:#0ea5e9;cursor:pointer;}" +
+        "body.sr-fullsize-lock{overflow:hidden !important;}" +
+        ".sr-card.is-fullsize,.sr-card:fullscreen{position:fixed !important;inset:0 !important;z-index:99999 !important;width:100vw !important;height:100vh !important;max-width:none !important;margin:0 !important;padding:0 !important;border-radius:0 !important;border:0 !important;background:#0b0f15 !important;display:flex !important;flex-direction:column !important;}" +
+        ".sr-card.is-fullsize [data-el='preview'],.sr-card:fullscreen [data-el='preview']{flex:1 1 auto !important;width:100% !important;height:100% !important;max-height:none !important;aspect-ratio:auto !important;border-radius:0 !important;margin:0 !important;}" +
+        ".sr-card.is-fullsize > :not([data-el='preview']):not([data-el='gearPanel']),.sr-card:fullscreen > :not([data-el='preview']):not([data-el='gearPanel']){display:none !important;}";
       document.head.appendChild(st);
     }
 
@@ -1669,66 +1928,26 @@
       '<div class="sts-slider-wrapper" data-el="preview">' +
         (mods.length > 1 ? '<button type="button" class="sts-nav-btn left" data-el="modPrev" aria-label="Mod sebelumnya">&#10094;</button>' : '') +
         '<div class="sts-mobile-slider" data-el="slider"><img data-el="img2d" alt="Livery" fetchpriority="high"/></div>' +
+        '<img class="sr-poster-3d" data-el="posterImg" alt="Preview 3D Mod" fetchpriority="high"/>' +
         (mods.length > 1 ? '<button type="button" class="sts-nav-btn right" data-el="modNext" aria-label="Mod berikutnya">&#10095;</button>' : '') +
         '<div class="sts3d-ctrl"><button type="button" class="sts3d-btn" data-el="modeBtn" style="display:none;">2D Livery View</button></div>' +
-        '<button type="button" class="sr-gear-btn" data-el="gearBtn" title="Pengaturan 3D &amp; Panorama" aria-label="Pengaturan 3D">' +
+        '<button type="button" class="sr-gear-btn" data-el="gearBtn" title="Pengaturan 3D &amp; Panorama" aria-label="Pengaturan 3D &amp; Panorama">' +
           '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
             '<circle cx="12" cy="12" r="3"></circle>' +
-            '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>' +
+            '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>' +
           '</svg>' +
         '</button>' +
-        '<div class="sr-gear-drawer" data-el="gearDrawer">' +
-          '<div class="sr-gd-sec">' +
-            '<div class="sr-gd-head"><span>Panorama 360&#176; (HDRI)</span><button type="button" class="sr-gd-close" data-el="gearClose" aria-label="Tutup">&times;</button></div>' +
-            '<div class="sr-gd-grid2" data-el="sceneGrid">' +
-              '<button type="button" class="sr-gd-btn active" data-scene="parkiran">Parkiran Taman</button>' +
-              '<button type="button" class="sr-gd-btn" data-scene="sawah">Jalan &amp; Sawah</button>' +
-              '<button type="button" class="sr-gd-btn" data-scene="gunung">Gunung &amp; Awan</button>' +
-              '<button type="button" class="sr-gd-btn" data-scene="hutan">Hutan Rindang</button>' +
-              '<button type="button" class="sr-gd-btn" data-scene="padang" style="grid-column:span 2">Padang Rumput Pedesaan</button>' +
-            '</div>' +
-            '<label class="sr-gd-btn" style="width:100%">Upload HDRI (.hdr) / Panorama 360&#176;<input type="file" data-el="customPano" accept=".hdr,image/jpeg,image/png,image/webp" style="display:none;"/></label>' +
-            '<div class="sr-gd-row"><span>Kualitas HDRI</span><select data-el="hdriQuality"><option value="1k" selected="selected">1K Ringan (~1.5 MB)</option><option value="2k">2K HD (~5 MB)</option><option value="4k">4K Ultra (~20 MB)</option></select></div>' +
-            '<div class="sr-gd-row"><span>Putar Panorama</span><input type="range" data-el="panoRot" min="0" max="360" step="1" value="145"/></div>' +
-            '<div class="sr-gd-row"><span>Skala Latar</span><input type="range" data-el="skyScale" min="0.6" max="2.2" step="0.05" value="1.0"/></div>' +
-            '<div class="sr-gd-row"><span>Exposure</span><input type="range" data-el="exposureVal" min="0.55" max="1.65" step="0.03" value="0.98"/></div>' +
-          '</div>' +
-          '<div class="sr-gd-sec">' +
-            '<div class="sr-gd-head"><span>Efek Visual &amp; PBR</span></div>' +
-            '<div class="sr-gd-row"><span>Wet Reflection</span><input type="range" data-el="reflStrength" min="0" max="0.45" step="0.01" value="0"/></div>' +
-            '<div class="sr-gd-row"><span>Emissive Bloom</span><input type="range" data-el="bloomStrength" min="0" max="0.6" step="0.02" value="0.12"/></div>' +
-            '<div class="sr-gd-row"><span>Distance Fog</span><input type="range" data-el="fogDensity" min="0" max="0.012" step="0.0005" value="0.001"/></div>' +
-            '<div class="sr-gd-row"><span>Asphalt Bump</span><input type="range" data-el="bumpScale" min="0" max="0.10" step="0.005" value="0.03"/></div>' +
-            '<div class="sr-gd-grid2">' +
-              '<label class="sr-gd-chk"><input type="checkbox" data-el="chkShadow" checked="checked"/>Soft Shadow</label>' +
-              '<label class="sr-gd-chk"><input type="checkbox" data-el="chkAO" checked="checked"/>Contact AO</label>' +
-              '<label class="sr-gd-chk"><input type="checkbox" data-el="chkRim" checked="checked"/>Fresnel Rim</label>' +
-              '<label class="sr-gd-chk"><input type="checkbox" data-el="chkSSS" checked="checked"/>SSS Sheen</label>' +
-              '<label class="sr-gd-chk"><input type="checkbox" data-el="chkACES" checked="checked"/>ACES Filmic</label>' +
-              '<label class="sr-gd-chk"><input type="checkbox" data-el="chkFlipV"/>Balik Tekstur V</label>' +
-              '<label class="sr-gd-chk" style="grid-column:span 2"><input type="checkbox" data-el="chkLivGlass" checked="checked"/>Pasang Livery ke Kaca</label>' +
-            '</div>' +
-          '</div>' +
-          '<div class="sr-gd-sec">' +
-            '<div class="sr-gd-head"><span>Kamera &amp; Posisi</span></div>' +
-            '<div class="sr-gd-angles">' +
-              '<button type="button" class="sr-gd-btn active" data-angle="front">Depan</button>' +
-              '<button type="button" class="sr-gd-btn" data-angle="back">Belakang</button>' +
-              '<button type="button" class="sr-gd-btn" data-angle="right">Kanan</button>' +
-              '<button type="button" class="sr-gd-btn" data-angle="left">Kiri</button>' +
-              '<button type="button" class="sr-gd-btn" data-el="fullBtn" title="Fullsize">&#x26F6;</button>' +
-            '</div>' +
-            '<div class="sr-gd-row"><span>Gaya Sudut</span><select data-el="shotStyle"><option value="showcase" selected="selected">3/4 Sinematik</option><option value="ortho">Lurus</option></select></div>' +
-            '<div class="sr-gd-row"><span>Arah Depan</span><select data-el="frontOffset"><option value="0" selected="selected">0&#176; (Default)</option><option value="90">90&#176;</option><option value="180">180&#176; (Balik)</option><option value="270">270&#176;</option></select></div>' +
-            '<div class="sr-gd-row"><span>Jarak Kamera</span><input type="range" data-el="camDist" min="0.65" max="1.9" step="0.04" value="1.06"/></div>' +
-            '<div class="sr-gd-row"><span>Tinggi Kamera</span><input type="range" data-el="camHeight" min="0.12" max="0.85" step="0.02" value="0.30"/></div>' +
-            '<div class="sr-gd-row"><span>Offset Roda (Y)</span><input type="range" data-el="groundOffset" min="-0.30" max="0.30" step="0.01" value="0.00"/></div>' +
-          '</div>' +
-        '</div>' +
+        '<button type="button" class="sr-fs-btn" data-el="fsCornerBtn" title="Fullsize (Landscape)" aria-label="Fullsize">' +
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2"/></svg>' +
+        '</button>' +
+        '<button type="button" class="sr-load3d-btn" data-el="load3dBtn">' +
+          '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>' +
+          '<span>Load 3D Aset</span>' +
+        '</button>' +
         '<div class="sr-hdri-badge hide" data-el="hdriBadge"><span class="sr-hdri-dot"></span><span data-el="hdriBadgeTxt"></span></div>' +
         '<div class="sts3d-stage" data-el="stage">' +
           '<canvas class="sts3d-canvas" data-el="canvas" tabindex="0"></canvas>' +
-          '<div class="sts3d-hint">Geser: putar | Cubit/scroll: zoom</div>' +
+          '<div class="sts3d-hint" data-el="hint">Geser: putar | Cubit/scroll: zoom</div>' +
         '</div>' +
         '<div class="sts3d-msg hide" data-el="msg">' +
           '<span data-el="msgTxt"></span>' +
@@ -1736,13 +1955,64 @@
           '<button type="button" class="sts3d-msg-rl" data-el="msgRl">Reload 3D</button>' +
         '</div>' +
       '</div>' +
+      '<div class="sr-gear-panel" data-el="gearPanel">' +
+        '<div class="sr-gp-head"><span>Pengaturan 3D &amp; Panorama</span><button type="button" class="sr-gp-close" data-el="gpClose" aria-label="Tutup">&times;</button></div>' +
+        '<div class="sr-gp-sec">' +
+          '<div class="sr-gp-title">Kamera &amp; Posisi</div>' +
+          '<div class="sr-angle-row">' +
+            '<button type="button" class="sr-abtn active" data-angle="front">Depan</button>' +
+            '<button type="button" class="sr-abtn" data-angle="back">Belakang</button>' +
+            '<button type="button" class="sr-abtn" data-angle="right">Kanan</button>' +
+            '<button type="button" class="sr-abtn" data-angle="left">Kiri</button>' +
+            '<button type="button" class="sr-abtn" data-el="fullsizeBtn" title="Layar Penuh" aria-label="Layar Penuh">' +
+              '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2"/></svg>' +
+            '</button>' +
+          '</div>' +
+          '<div class="sr-row"><span>Gaya Sudut</span><select data-el="shotStyle"><option value="showcase" selected>3/4 Sinematik</option><option value="ortho">Lurus</option></select></div>' +
+          '<div class="sr-row"><span>Arah Depan</span><select data-el="frontOffset"><option value="0" selected>0&#176; (Default)</option><option value="90">90&#176;</option><option value="180">180&#176; (Balik)</option><option value="270">270&#176;</option></select></div>' +
+          '<div class="sr-row"><span>Jarak Kamera</span><input type="range" data-el="camDist" min="0.65" max="1.9" step="0.04" value="1.06"/></div>' +
+          '<div class="sr-row"><span>Tinggi Kamera</span><input type="range" data-el="camHeight" min="0.12" max="0.85" step="0.02" value="0.30"/></div>' +
+          '<div class="sr-row"><span>Offset Roda (Y)</span><input type="range" data-el="groundOffset" min="-0.30" max="0.30" step="0.01" value="0.00"/></div>' +
+        '</div>' +
+        '<div class="sr-gp-sec">' +
+          '<div class="sr-gp-title">Foto Panorama 360&#176; (HDRI)</div>' +
+          '<div class="sr-scene-grid">' +
+            '<button type="button" class="sr-sbtn active" data-scene="parkiran">Parkiran Taman</button>' +
+            '<button type="button" class="sr-sbtn" data-scene="sawah">Jalan &amp; Sawah</button>' +
+            '<button type="button" class="sr-sbtn" data-scene="gunung">Gunung &amp; Awan</button>' +
+            '<button type="button" class="sr-sbtn" data-scene="hutan">Hutan Rindang</button>' +
+            '<button type="button" class="sr-sbtn span2" data-scene="padang">Padang Rumput Pedesaan</button>' +
+          '</div>' +
+          '<label class="sr-up-pano"><input type="file" data-el="customPanoInput" accept=".hdr,image/jpeg,image/png,image/webp" style="display:none;"/>Upload HDRI (.hdr) / Panorama 360&#176;</label>' +
+          '<div class="sr-row"><span>Kualitas HDRI</span><select data-el="hdriQuality"><option value="1k" selected>1K Ringan (~1.5 MB)</option><option value="2k">2K HD (~5 MB)</option><option value="4k">4K Ultra (~20 MB)</option></select></div>' +
+          '<div class="sr-row"><span>Putar Panorama</span><input type="range" data-el="panoRot" min="0" max="360" step="1" value="145"/></div>' +
+          '<div class="sr-row"><span>Skala Latar</span><input type="range" data-el="skyScale" min="0.6" max="2.2" step="0.05" value="1.0"/></div>' +
+          '<div class="sr-row"><span>Exposure</span><input type="range" data-el="exposureVal" min="0.55" max="1.65" step="0.03" value="0.98"/></div>' +
+        '</div>' +
+        '<div class="sr-gp-sec">' +
+          '<div class="sr-gp-title">Efek Visual &amp; Tekstur</div>' +
+          '<div class="sr-row"><span>Wet Reflection</span><input type="range" data-el="reflStrength" min="0" max="0.45" step="0.01" value="0"/></div>' +
+          '<div class="sr-row"><span>Emissive Bloom</span><input type="range" data-el="bloomStrength" min="0" max="0.6" step="0.02" value="0.12"/></div>' +
+          '<div class="sr-row"><span>Distance Fog</span><input type="range" data-el="fogDensity" min="0" max="0.012" step="0.0005" value="0.001"/></div>' +
+          '<div class="sr-row"><span>Asphalt Bump</span><input type="range" data-el="bumpScale" min="0" max="0.10" step="0.005" value="0.03"/></div>' +
+          '<div class="sr-chk-grid">' +
+            '<label class="sr-gchk"><input type="checkbox" data-el="chkShadow" checked="checked"/><span>Soft Shadow</span></label>' +
+            '<label class="sr-gchk"><input type="checkbox" data-el="chkAO" checked="checked"/><span>Contact AO</span></label>' +
+            '<label class="sr-gchk"><input type="checkbox" data-el="chkRim" checked="checked"/><span>Fresnel Rim</span></label>' +
+            '<label class="sr-gchk"><input type="checkbox" data-el="chkSSS" checked="checked"/><span>SSS Sheen</span></label>' +
+            '<label class="sr-gchk"><input type="checkbox" data-el="chkACES" checked="checked"/><span>ACES Filmic</span></label>' +
+            '<label class="sr-gchk"><input type="checkbox" data-el="chkFlipV"/><span>Balik Tekstur V</span></label>' +
+            '<label class="sr-gchk" style="grid-column:span 2;" title="Matikan jika memakai livery JPG agar kaca tetap bening"><input type="checkbox" data-el="chkLivGlass" checked="checked"/><span>Pasang Livery ke Kaca (PNG)</span></label>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
       '<div class="sts-download-box" data-el="dlBox"></div>' +
       '<div class="sts-image-title" data-el="modTitle"></div>' +
       '<div class="sts-thumbnail-bar" data-el="thumbs"></div>' +
       '<div class="sts-image-title" data-el="livTitle"></div>' +
       '<div class="sts-download-box" data-el="livDlBox"></div>' +
-      '<div class="sr-liv-opts" data-el="livOpts" style="display:none;">' +
-        '<label class="sr-chk-btn"><input type="checkbox" data-el="chkUseLiv" /><span>Pakai Livery</span></label>' +
+      '<div class="sr-liv-opts" data-el="livOpts">' +
+        '<label class="sr-chk-btn" data-el="lblUseLiv"><input type="checkbox" data-el="chkUseLiv" /><span>Pakai Livery</span></label>' +
         '<label class="sr-chk-btn"><input type="checkbox" data-el="chkHideBtn" /><span>Hide Button</span></label>' +
       '</div>' +
       '<div class="sr-try-bar" data-el="tryBar">' +
@@ -1750,33 +2020,48 @@
         '<label class="sr-try-file"><input type="file" data-el="tryFile" accept="image/png,image/jpeg,.png,.jpg,.jpeg" style="display:none;" /><span data-el="tryFileTxt">Upload PNG/JPG</span></label>' +
         '<button type="button" class="sr-try-go" data-el="tryGo">Coba Livery</button>' +
       '</div>' +
-      '<button type="button" class="sr-pano-btn" data-el="panoToggle">Aktifkan Panorama 360&#176;</button>';
+      '<div class="sr-pano-bar" data-el="panoBar">' +
+        '<button type="button" class="sr-pano-toggle" data-el="panoToggle">' +
+          '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>' +
+          '<span data-el="panoToggleTxt">Aktifkan Panorama 360&#176;</span>' +
+        '</button>' +
+      '</div>';
 
     var q = function (k) { return mount.querySelector('[data-el="' + k + '"]'); };
-    var preview = q("preview"), img2d = q("img2d"), modeBtn = q("modeBtn");
-    var gearBtn = q("gearBtn"), gearDrawer = q("gearDrawer"), gearClose = q("gearClose");
+    var preview = q("preview"), img2d = q("img2d"), posterImg = q("posterImg"), modeBtn = q("modeBtn");
+    var gearBtn = q("gearBtn"), gearPanel = q("gearPanel"), gpClose = q("gpClose");
+    var fsCornerBtn = q("fsCornerBtn"), load3dBtn = q("load3dBtn");
     var hdriBadge = q("hdriBadge"), hdriBadgeTxt = q("hdriBadgeTxt");
     var modPrev = q("modPrev"), modNext = q("modNext");
     var stage = q("stage"), canvas = q("canvas"), msgEl = q("msg"), msgTxt = q("msgTxt"), msgRl = q("msgRl");
     var progWrap = q("progWrap"), progBar = q("progBar");
     var dlBox = q("dlBox"), livDlBox = q("livDlBox"), modTitleEl = q("modTitle"), livTitleEl = q("livTitle"), thumbsEl = q("thumbs");
-    var livOptsEl = q("livOpts"), chkUseLiv = q("chkUseLiv"), chkHideBtn = q("chkHideBtn");
+    var livOptsEl = q("livOpts"), lblUseLiv = q("lblUseLiv"), chkUseLiv = q("chkUseLiv"), chkHideBtn = q("chkHideBtn");
     var tryUrlIn = q("tryUrl"), tryFileIn = q("tryFile"), tryFileTxt = q("tryFileTxt"), tryGoBtn = q("tryGo");
-    var panoToggleBtn = q("panoToggle");
+    var panoToggle = q("panoToggle"), panoToggleTxt = q("panoToggleTxt");
 
-    // Gear controls
-    var customPanoIn = q("customPano"), hdriQualityEl = q("hdriQuality"), panoRotEl = q("panoRot"), skyScaleEl = q("skyScale"), exposureEl = q("exposureVal");
-    var reflEl = q("reflStrength"), bloomEl = q("bloomStrength"), fogEl = q("fogDensity"), bumpEl = q("bumpScale");
-    var chkShadow = q("chkShadow"), chkAO = q("chkAO"), chkRim = q("chkRim"), chkSSS = q("chkSSS"), chkACES = q("chkACES"), chkFlipV = q("chkFlipV"), chkLivGlass = q("chkLivGlass");
-    var shotStyleEl = q("shotStyle"), frontOffsetEl = q("frontOffset"), camDistEl = q("camDist"), camHeightEl = q("camHeight"), groundOffsetEl = q("groundOffset"), fullBtn = q("fullBtn");
+    // Gear settings controls
+    var fullsizeBtn = q("fullsizeBtn");
+    var shotStyleEl = q("shotStyle"), frontOffsetEl = q("frontOffset");
+    var camDistEl = q("camDist"), camHeightEl = q("camHeight"), groundOffsetEl = q("groundOffset");
+    var customPanoInput = q("customPanoInput"), hdriQualityEl = q("hdriQuality");
+    var panoRotEl = q("panoRot"), skyScaleEl = q("skyScale"), exposureValEl = q("exposureVal");
+    var reflStrengthEl = q("reflStrength"), bloomStrengthEl = q("bloomStrength"), fogDensityEl = q("fogDensity"), bumpScaleEl = q("bumpScale");
+    var chkShadowEl = q("chkShadow"), chkAOEl = q("chkAO"), chkRimEl = q("chkRim");
+    var chkSSSEl = q("chkSSS"), chkACESEl = q("chkACES"), chkFlipVEl = q("chkFlipV"), chkLivGlassEl = q("chkLivGlass");
 
     function curMod() { return mods[modIdx]; }
     function curLivs() { var m = curMod(); return Array.isArray(m.liveries) ? m.liveries : []; }
+
     function setBadge(txt) {
-      if (!txt) { hdriBadge.classList.add("hide"); return; }
+      if (!txt || hideModeBtn) {
+        hdriBadge.classList.add("hide");
+        return;
+      }
       hdriBadgeTxt.textContent = txt;
       hdriBadge.classList.remove("hide");
     }
+
     function setProg(pct) {
       if (!progWrap || !progBar) return;
       if (typeof pct === "number" && !isNaN(pct)) {
@@ -1793,6 +2078,20 @@
       setProg(isErr ? null : pct);
     }
     function hideMsg() { msgEl.className = "sts3d-msg hide"; setProg(null); }
+
+    function positionGearPanel() {
+      if (!gearPanel || !preview) return;
+      gearPanel.style.top = (preview.offsetTop + 48) + "px";
+      var rightGap = Math.max(10, mount.clientWidth - (preview.offsetLeft + preview.clientWidth) + 10);
+      gearPanel.style.right = rightGap + "px";
+    }
+
+    function setGearOpen(open) {
+      gearOpen = !!open && !hideModeBtn;
+      gearPanel.classList.toggle("open", gearOpen);
+      gearBtn.classList.toggle("active", gearOpen);
+      if (gearOpen) positionGearPanel();
+    }
 
     function renderDl() {
       dlBox.innerHTML = "";
@@ -1891,28 +2190,47 @@
     var stageReady = false;
     function updateUI() {
       var m = curMod(), livs = curLivs(), lv = livs[livIdx];
-      var showStageNow = mode3d && (stageReady || !livs.length);
-      preview.classList.toggle("sts3d-ready", showStageNow);
-      stage.classList.toggle("show", showStageNow);
-      modTitleEl.textContent = (mods.length > 1 ? "(" + (modIdx + 1) + "/" + mods.length + ") " : "") + (m.name || "");
+      var hasPoster = !!(m.poster && m.poster.trim());
+      var isLoadedThisMod = stageReady && curM && loadedUrl === m.modelUrl;
+      var showStageNow = mode3d && isLoadedThisMod;
+      var showPosterNow = mode3d && hasPoster;
 
-      // Gear icon hanya tampil di mode 3D & ikut tersembunyi saat Hide Button dicentang
-      var showGear = mode3d && !hideModeBtn;
-      gearBtn.style.display = showGear ? "inline-flex" : "none";
-      if (!showGear && gearOpen) {
-        gearOpen = false;
-        gearDrawer.classList.remove("open");
-        gearBtn.classList.remove("active");
+      preview.classList.toggle("sts3d-ready", showStageNow);
+      preview.classList.toggle("sr-hide-ui", hideModeBtn);
+      stage.classList.toggle("show", showStageNow);
+
+      if (posterImg) {
+        if (hasPoster) {
+          var pUrl = resizeBloggerImg(m.poster.trim(), "s1600");
+          if (posterImg.getAttribute("data-src") !== pUrl) {
+            posterImg.setAttribute("data-src", pUrl);
+            posterImg.src = pUrl;
+          }
+          posterImg.alt = m.name || "Preview 3D Mod";
+        }
+        posterImg.classList.toggle("show", showPosterNow);
       }
 
-      panoToggleBtn.classList.toggle("active", panoActive);
-      panoToggleBtn.innerHTML = panoActive ? "Panorama 360&#176; Aktif (Klik untuk Matikan)" : "Aktifkan Panorama 360&#176;";
+      if (load3dBtn) {
+        var needLoadBtn = !isLoadedThisMod && !isLoading3d && !!m.modelUrl;
+        load3dBtn.classList.toggle("hide", !needLoadBtn);
+      }
+
+      modTitleEl.textContent = (mods.length > 1 ? "(" + (modIdx + 1) + "/" + mods.length + ") " : "") + (m.name || "");
+
+      gearBtn.style.display = hideModeBtn ? "none" : "inline-flex";
+      if (hideModeBtn && gearOpen) setGearOpen(false);
+      if (hideModeBtn) hdriBadge.classList.add("hide");
+
+      panoToggle.classList.toggle("active", panoEnabled);
+      panoToggleTxt.textContent = panoEnabled ? "Panorama 360\u00b0 Aktif (Matikan)" : "Aktifkan Panorama 360\u00b0";
 
       if (!livs.length) {
         modeBtn.style.display = "none";
         livTitleEl.textContent = "";
         livTitleEl.style.display = "none";
-        if (livOptsEl) livOptsEl.style.display = "grid";
+        if (lblUseLiv) lblUseLiv.style.display = "none";
+        if (livOptsEl) livOptsEl.classList.add("single");
       } else {
         modeBtn.style.display = hideModeBtn ? "none" : "inline-flex";
         modeBtn.classList.toggle("on", mode3d);
@@ -1921,7 +2239,8 @@
         img2d.alt = lv.name || "Livery";
         livTitleEl.style.display = "";
         livTitleEl.textContent = "(" + (livIdx + 1) + "/" + livs.length + ") " + (lv.name || "");
-        if (livOptsEl) livOptsEl.style.display = "grid";
+        if (lblUseLiv) lblUseLiv.style.display = "flex";
+        if (livOptsEl) livOptsEl.classList.remove("single");
         thumbsEl.querySelectorAll("img").forEach(function (im, i) {
           im.classList.toggle("active", i === livIdx);
           if (i === livIdx) thumbsEl.scrollTo({ left: im.offsetLeft - thumbsEl.clientWidth / 2 + im.clientWidth / 2, behavior: "smooth" });
@@ -1931,30 +2250,37 @@
       renderDl();
     }
 
-    // --- 3D ENGINE + LAZY PANORAMA / 11-STAGE PBR ---
+    // --- 3D ENGINE + PANORAMA HDRI & 11-STAGE PBR PIPELINE ---
     var T = null, P = null, initP = null, panoInitP = null;
-    var renderer, scene, camera, controls, sun, rimLight, defaultEnvTex = null;
-    var pmrem = null, composer = null, bloomPass = null;
-    var planarReflector = null, groundDetailMesh = null, groundDetailMat = null, shadowPlane = null, aoPlane = null, aoCanvas = null, aoTexture = null;
-    var rgbeLoader = null, hdriCache = new Map(), currentSceneKey = "parkiran", activeEnvTex = null, customEnvEntry = null, groundedSkybox = null;
-    var sunBaseVec = null, envLoadToken = 0;
+    var renderer, scene, camera, controls, hemi, sun, defaultEnvTex = null;
     var curM = null, loadedUrl = "", isBussid = true, livTex = null, runId = 0, sizeByUrl = {};
-    var modelBox = null, modelCenter = null, modelRadius = 4.8, modelBaseY = 0, activeAngle = "front";
+    var modelBox = null, modelCenter = null, modelRadius = 4.8, modelBaseY = 0;
 
-    function onResize3d() {
+    // Panorama objects (diinisialisasi lazy saat Panorama diaktifkan)
+    var pmrem = null, composer = null, renderPass = null, bloomPass = null, outputPass = null;
+    var rimLight = null, planarReflector = null, groundDetailMesh = null, groundDetailMat = null;
+    var shadowPlane = null, aoPlane = null, aoCanvas = null, aoTexture = null;
+    var rgbeLoader = null, hdriCache = new Map(), activeEnvTex = null, customEnvEntry = null, groundedSkybox = null;
+    var sunBaseVec = null, envLoadToken = 0;
+
+    function onViewportResize() {
       if (!renderer) return;
       var w = Math.max(1, stage.clientWidth || preview.clientWidth || 320);
-      var h = Math.max(1, stage.clientHeight || preview.clientHeight || 320);
+      var h = Math.max(1, stage.clientHeight || preview.clientHeight || 240);
       renderer.setSize(w, h, false);
-      if (composer) composer.setSize(w, h);
+      if (composer) {
+        composer.setPixelRatio(renderer.getPixelRatio());
+        composer.setSize(w, h);
+      }
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      if (gearOpen) positionGearPanel();
     }
 
     function renderFrame() {
       if (!renderer || !scene || !camera) return;
       controls.update();
-      if (panoActive && composer && bloomPass && bloomPass.enabled) composer.render();
+      if (panoEnabled && composer) composer.render();
       else renderer.render(scene, camera);
     }
 
@@ -1962,50 +2288,44 @@
       if (initP) return initP;
       initP = loadThreeModules().then(function (m) {
         T = m;
-        var THREE = T.THREE;
-        sunBaseVec = new THREE.Vector3(0.55, 0.72, 0.42).normalize();
-        modelCenter = new THREE.Vector3(0, 0.8, 0);
-
-        renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: "high-performance" });
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-        renderer.outputColorSpace = THREE.SRGBColorSpace;
-        renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 0.98;
+        renderer = new T.THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: "high-performance" });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, /Android/i.test(navigator.userAgent) ? 1.5 : 2));
+        renderer.outputColorSpace = T.THREE.SRGBColorSpace;
+        renderer.toneMapping = T.THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.0;
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = T.THREE.PCFSoftShadowMap;
         renderer.setClearColor(0x252a30, 1);
-        renderer.shadowMap.enabled = false;
-        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-        scene = new THREE.Scene();
-        pmrem = new THREE.PMREMGenerator(renderer);
-        pmrem.compileEquirectangularShader();
-        defaultEnvTex = pmrem.fromScene(new T.RoomEnvironment(), 0.04).texture;
+        scene = new T.THREE.Scene();
+        defaultEnvTex = new T.THREE.PMREMGenerator(renderer).fromScene(new T.RoomEnvironment(), 0.04).texture;
         scene.environment = defaultEnvTex;
 
-        camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.05, 1500);
-        scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x3a3f48, 0.65));
+        // FOV 36 identik dengan SS Generator v4 agar transisi placeholder 16:9 -> 3D di kotak 1:1 mulus & identik
+        camera = new T.THREE.PerspectiveCamera(36, 16 / 9, 0.04, 1500);
+        hemi = new T.THREE.HemisphereLight(0xdfe8ff, 0x3a3f48, 0.8);
+        scene.add(hemi);
 
-        sun = new THREE.DirectionalLight(0xfff8eb, 2.2);
-        sun.castShadow = true;
+        sun = new T.THREE.DirectionalLight(0xfff8eb, 2.2);
+        sun.castShadow = false;
         sun.shadow.mapSize.set(2048, 2048);
         sun.shadow.bias = -0.0003;
         sun.shadow.normalBias = 0.02;
         scene.add(sun, sun.target);
 
-        rimLight = new THREE.DirectionalLight(0xc8e4ff, 0.95);
-        rimLight.visible = false;
-        scene.add(rimLight, rimLight.target);
+        modelCenter = new T.THREE.Vector3(0, 0.8, 0);
+        sunBaseVec = new T.THREE.Vector3(0.55, 0.72, 0.42).normalize();
 
         controls = new T.OrbitControls(camera, canvas);
         controls.enableDamping = true;
         controls.dampingFactor = 0.08;
-
-        if ("ResizeObserver" in window) new ResizeObserver(onResize3d).observe(stage);
+        if ("ResizeObserver" in window) new ResizeObserver(onViewportResize).observe(stage);
       }).catch(function (e) { initP = null; throw e; });
       return initP;
     }
 
     function createMicroAsphaltMaps(THREE) {
-      var S = 256;
+      var S = 512;
       var colC = document.createElement("canvas"); colC.width = colC.height = S;
       var bmpC = document.createElement("canvas"); bmpC.width = bmpC.height = S;
       var rghC = document.createElement("canvas"); rghC.width = rghC.height = S;
@@ -2015,21 +2335,21 @@
       for (var y = 0; y < S; y++) {
         for (var x = 0; x < S; x++) {
           var idx = (y * S + x) * 4;
-          var macro = fbm2D(x * 0.05, y * 0.05, 3, 211);
-          var grain = hash2(x, y, 733);
-          var damp = fbm2D(x * 0.03, y * 0.03, 3, 509);
+          var macro = fbm2D((x % 256) * 0.04, (y % 256) * 0.04, 3, 211);
+          var grain = hash2(x & 255, y & 255, 733);
+          var damp = fbm2D((x % 256) * 0.025, (y % 256) * 0.025, 3, 509);
           var base = 98 + (macro - 0.5) * 34 + (grain - 0.5) * 42;
-          cd[idx] = clamp255(base); cd[idx + 1] = clamp255(base + 1); cd[idx + 2] = clamp255(base + 3); cd[idx + 3] = 255;
-          var hVal = clamp255(128 + (grain - 0.5) * 130 + (macro - 0.5) * 55);
+          cd[idx] = clamp8(base); cd[idx + 1] = clamp8(base + 1); cd[idx + 2] = clamp8(base + 3); cd[idx + 3] = 255;
+          var hVal = clamp8(128 + (grain - 0.5) * 130 + (macro - 0.5) * 55);
           bd[idx] = bd[idx + 1] = bd[idx + 2] = hVal; bd[idx + 3] = 255;
-          var rVal = damp > 0.56 ? clamp255(88 + grain * 45) : clamp255(185 + grain * 55);
+          var rVal = damp > 0.56 ? clamp8(88 + grain * 45) : clamp8(185 + grain * 55);
           rd[idx] = rd[idx + 1] = rd[idx + 2] = rVal; rd[idx + 3] = 255;
         }
       }
       cg.putImageData(colImg, 0, 0); bg.putImageData(bmpImg, 0, 0); rg.putImageData(rghImg, 0, 0);
       var aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-      var setup = function (cvEl, isSRGB) {
-        var t = new THREE.CanvasTexture(cvEl);
+      var setup = function (canvasEl, isSRGB) {
+        var t = new THREE.CanvasTexture(canvasEl);
         if (isSRGB) t.colorSpace = THREE.SRGBColorSpace;
         t.wrapS = t.wrapT = THREE.RepeatWrapping;
         t.repeat.set(20, 20);
@@ -2050,8 +2370,53 @@
       return new THREE.CanvasTexture(c);
     }
 
+    function createCleanFallbackEquirect(THREE) {
+      var W = 1024, H = 512, hor = Math.floor(H * 0.5);
+      var c = document.createElement("canvas"); c.width = W; c.height = H;
+      var g = c.getContext("2d");
+      var sky = g.createLinearGradient(0, 0, 0, hor);
+      sky.addColorStop(0, "#2a5f9e"); sky.addColorStop(0.65, "#7aaad8"); sky.addColorStop(1, "#d7e6f2");
+      g.fillStyle = sky; g.fillRect(0, 0, W, hor + 2);
+      var gnd = g.createLinearGradient(0, hor, 0, H);
+      gnd.addColorStop(0, "#78828c"); gnd.addColorStop(0.18, "#555d66"); gnd.addColorStop(1, "#3b4148");
+      g.fillStyle = gnd; g.fillRect(0, hor, W, H - hor);
+      var t = new THREE.CanvasTexture(c);
+      t.mapping = THREE.EquirectangularReflectionMapping;
+      t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    }
+
+    function estimateHDRISunDirection(THREE, tex) {
+      var img = tex && tex.image;
+      if (!img || !img.data || !img.width || !img.height) return new THREE.Vector3(0.55, 0.72, 0.42).normalize();
+      var w = img.width, h = img.height, dt = img.data;
+      var isHalf = tex.type === THREE.HalfFloatType;
+      var maxY = Math.floor(h * 0.46);
+      var bestLum = -1, bestX = Math.floor(w * 0.25), bestY = Math.floor(h * 0.22);
+      var step = Math.max(2, Math.floor(w / 256));
+      for (var y = 4; y < maxY; y += step) {
+        var sinW = Math.sin((y / h) * Math.PI);
+        for (var x = 0; x < w; x += step) {
+          var idx = (y * w + x) * 4;
+          var r = isHalf ? THREE.DataUtils.fromHalfFloat(dt[idx]) : dt[idx];
+          var gg = isHalf ? THREE.DataUtils.fromHalfFloat(dt[idx + 1]) : dt[idx + 1];
+          var b = isHalf ? THREE.DataUtils.fromHalfFloat(dt[idx + 2]) : dt[idx + 2];
+          var lum = (r * 0.299 + gg * 0.587 + b * 0.114) * (0.5 + 0.5 * sinW);
+          if (lum > bestLum) { bestLum = lum; bestX = x; bestY = y; }
+        }
+      }
+      var u = bestX / w;
+      var theta = Math.max(0.22, Math.min(Math.PI * 0.42, (bestY / h) * Math.PI));
+      var phi = u * Math.PI * 2;
+      return new THREE.Vector3(
+        -Math.cos(phi) * Math.sin(theta),
+         Math.cos(theta),
+        -Math.sin(phi) * Math.sin(theta)
+      ).normalize();
+    }
+
     function bakeVehicleContactAO() {
-      if (!aoCanvas || !aoPlane || !curM || !modelBox) return;
+      if (!aoCanvas || !aoPlane || !curM || !modelBox || !T) return;
       var THREE = T.THREE;
       var S = 512, g = aoCanvas.getContext("2d");
       g.clearRect(0, 0, S, S);
@@ -2098,16 +2463,21 @@
       aoPlane.scale.set(padX, padZ, 1);
     }
 
-    function ensurePanoPipeline() {
+    function ensurePanoRig() {
       if (panoInitP) return panoInitP;
       panoInitP = Promise.all([ensureRenderer(), loadThreePanoModules()]).then(function (res) {
         P = res[1];
         var THREE = T.THREE;
+        pmrem = new THREE.PMREMGenerator(renderer);
+        pmrem.compileEquirectangularShader();
         rgbeLoader = new P.RGBELoader();
 
+        var w = Math.max(1, stage.clientWidth || 640), h = Math.max(1, stage.clientHeight || 360);
         composer = new P.EffectComposer(renderer);
-        var renderPass = new P.RenderPass(scene, camera);
-        bloomPass = new P.UnrealBloomPass(new THREE.Vector2(1024, 576), 0.12, 0.32, 1.18);
+        composer.setPixelRatio(renderer.getPixelRatio());
+        composer.setSize(w, h);
+        renderPass = new P.RenderPass(scene, camera);
+        bloomPass = new P.UnrealBloomPass(new THREE.Vector2(w, h), 0.12, 0.32, 1.18);
         if (bloomPass.materialHighPass && bloomPass.materialHighPass.fragmentShader) {
           bloomPass.materialHighPass.fragmentShader = bloomPass.materialHighPass.fragmentShader.replace(
             "vec4 texel = texture2D( tDiffuse, vUv );",
@@ -2115,18 +2485,35 @@
           );
           bloomPass.materialHighPass.needsUpdate = true;
         }
+        outputPass = new P.OutputPass();
         composer.addPass(renderPass);
         composer.addPass(bloomPass);
-        composer.addPass(new P.OutputPass());
+        composer.addPass(outputPass);
 
-        var SoftPuddleShader = {
+        rimLight = new THREE.DirectionalLight(0xc8e4ff, 0.95);
+        rimLight.visible = false;
+        scene.add(rimLight, rimLight.target);
+
+        var SoftPuddleReflectorShader = {
           name: "SoftPuddleReflectorShader",
-          uniforms: { color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null }, uOpacity: { value: 0 } },
-          vertexShader: "uniform mat4 textureMatrix; varying vec4 vUv; varying vec2 vLocalUv; void main(){ vLocalUv = uv; vUv = textureMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
-          fragmentShader: "uniform vec3 color; uniform sampler2D tDiffuse; uniform float uOpacity; varying vec4 vUv; varying vec2 vLocalUv; void main(){ vec4 base = texture2DProj(tDiffuse, vUv); float dist = length(vLocalUv - vec2(0.5)) * 2.0; float feather = smoothstep(1.0, 0.22, dist); vec3 reflCol = min(base.rgb * color, vec3(1.6)); gl_FragColor = vec4(reflCol, uOpacity * feather); }"
+          uniforms: {
+            color: { value: null },
+            tDiffuse: { value: null },
+            textureMatrix: { value: null },
+            uOpacity: { value: 0 }
+          },
+          vertexShader:
+            "uniform mat4 textureMatrix;\nvarying vec4 vUv;\nvarying vec2 vLocalUv;\nvoid main() {\n  vLocalUv = uv;\n  vUv = textureMatrix * vec4( position, 1.0 );\n  gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );\n}",
+          fragmentShader:
+            "uniform vec3 color;\nuniform sampler2D tDiffuse;\nuniform float uOpacity;\nvarying vec4 vUv;\nvarying vec2 vLocalUv;\nvoid main() {\n  vec4 base = texture2DProj( tDiffuse, vUv );\n  float dist = length( vLocalUv - vec2( 0.5 ) ) * 2.0;\n  float feather = smoothstep( 1.0, 0.22, dist );\n  vec3 reflCol = min( base.rgb * color, vec3( 1.6 ) );\n  gl_FragColor = vec4( reflCol, uOpacity * feather );\n}"
         };
+
         planarReflector = new P.Reflector(new THREE.PlaneGeometry(18, 18), {
-          shader: SoftPuddleShader, clipBias: 0.003, textureWidth: 768, textureHeight: 768, color: 0xd0d8e0
+          shader: SoftPuddleReflectorShader,
+          clipBias: 0.003,
+          textureWidth: 1024,
+          textureHeight: 1024,
+          color: 0xd0d8e0
         });
         planarReflector.rotation.x = -Math.PI / 2;
         planarReflector.position.y = 0.0006;
@@ -2136,11 +2523,19 @@
         planarReflector.visible = false;
         scene.add(planarReflector);
 
-        var micro = createMicroAsphaltMaps(THREE);
+        var microAsphalt = createMicroAsphaltMaps(THREE);
         groundDetailMat = new THREE.MeshStandardMaterial({
-          map: micro.map, bumpMap: micro.bumpMap, bumpScale: 0.03,
-          roughnessMap: micro.roughnessMap, roughness: 0.88, metalness: 0.04,
-          alphaMap: createSoftRadialAlpha(THREE), transparent: true, depthWrite: false, opacity: 0.14, fog: false
+          map: microAsphalt.map,
+          bumpMap: microAsphalt.bumpMap,
+          bumpScale: 0.03,
+          roughnessMap: microAsphalt.roughnessMap,
+          roughness: 0.88,
+          metalness: 0.04,
+          alphaMap: createSoftRadialAlpha(THREE),
+          transparent: true,
+          depthWrite: false,
+          opacity: 0.14,
+          fog: false
         });
         groundDetailMesh = new THREE.Mesh(new THREE.PlaneGeometry(18, 18), groundDetailMat);
         groundDetailMesh.rotation.x = -Math.PI / 2;
@@ -2149,10 +2544,8 @@
         groundDetailMesh.visible = false;
         scene.add(groundDetailMesh);
 
-        shadowPlane = new THREE.Mesh(
-          new THREE.PlaneGeometry(45, 45),
-          new THREE.ShadowMaterial({ opacity: 0.44, transparent: true, depthWrite: false, fog: false })
-        );
+        var shadowMat = new THREE.ShadowMaterial({ opacity: 0.44, transparent: true, depthWrite: false, fog: false });
+        shadowPlane = new THREE.Mesh(new THREE.PlaneGeometry(45, 45), shadowMat);
         shadowPlane.rotation.x = -Math.PI / 2;
         shadowPlane.position.y = 0.002;
         shadowPlane.renderOrder = -3;
@@ -2174,71 +2567,40 @@
 
         var origBefore = planarReflector.onBeforeRender;
         planarReflector.onBeforeRender = function (rArg, sArg, cArg) {
-          var gV = groundDetailMesh.visible, sV = shadowPlane.visible, aV = aoPlane.visible;
+          var gVis = groundDetailMesh.visible, sVis = shadowPlane.visible, aVis = aoPlane.visible;
           groundDetailMesh.visible = false; shadowPlane.visible = false; aoPlane.visible = false;
           origBefore.call(this, rArg, sArg, cArg);
-          groundDetailMesh.visible = gV; shadowPlane.visible = sV; aoPlane.visible = aV;
+          groundDetailMesh.visible = gVis; shadowPlane.visible = sVis; aoPlane.visible = aVis;
         };
-
-        syncGroundPatchScale();
-        bakeVehicleContactAO();
-        onResize3d();
-      }).catch(function (e) { panoInitP = null; throw e; });
+      }).catch(function (e) {
+        panoInitP = null;
+        throw e;
+      });
       return panoInitP;
-    }
-
-    function syncGroundPatchScale() {
-      if (!groundDetailMesh || !sun) return;
-      var r = Math.max(4, modelRadius || 4.8);
-      var patchScale = Math.max(1, r / 4.8);
-      groundDetailMesh.scale.setScalar(patchScale);
-      planarReflector.scale.setScalar(patchScale);
-      shadowPlane.scale.setScalar(Math.max(1, r / 5));
-      var shBox = r * 1.45;
-      sun.shadow.camera.left = -shBox; sun.shadow.camera.right = shBox;
-      sun.shadow.camera.top = shBox; sun.shadow.camera.bottom = -shBox;
-      sun.shadow.camera.near = 0.2; sun.shadow.camera.far = r * 9;
-      sun.shadow.camera.updateProjectionMatrix();
-    }
-
-    function estimateHDRISunDirection(tex) {
-      var THREE = T.THREE, img = tex && tex.image;
-      if (!img || !img.data || !img.width || !img.height) return new THREE.Vector3(0.55, 0.72, 0.42).normalize();
-      var w = img.width, h = img.height, dt = img.data;
-      var isHalf = tex.type === THREE.HalfFloatType;
-      var maxY = Math.floor(h * 0.46), bestLum = -1, bestX = Math.floor(w * 0.25), bestY = Math.floor(h * 0.22);
-      var step = Math.max(2, Math.floor(w / 256));
-      for (var y = 4; y < maxY; y += step) {
-        var sinW = Math.sin((y / h) * Math.PI);
-        for (var x = 0; x < w; x += step) {
-          var idx = (y * w + x) * 4;
-          var r = isHalf ? THREE.DataUtils.fromHalfFloat(dt[idx]) : dt[idx];
-          var gg = isHalf ? THREE.DataUtils.fromHalfFloat(dt[idx + 1]) : dt[idx + 1];
-          var b = isHalf ? THREE.DataUtils.fromHalfFloat(dt[idx + 2]) : dt[idx + 2];
-          var lum = (r * 0.299 + gg * 0.587 + b * 0.114) * (0.5 + 0.5 * sinW);
-          if (lum > bestLum) { bestLum = lum; bestX = x; bestY = y; }
-        }
-      }
-      var u = bestX / w;
-      var theta = Math.max(0.22, Math.min(Math.PI * 0.42, (bestY / h) * Math.PI));
-      var phi = u * Math.PI * 2;
-      return new THREE.Vector3(-Math.cos(phi) * Math.sin(theta), Math.cos(theta), -Math.sin(phi) * Math.sin(theta)).normalize();
     }
 
     function syncPanoramaRotationAndSun() {
       if (!T || !sun) return;
       var THREE = T.THREE;
-      var rotRad = (parseFloat(panoRotEl.value) || 0) * Math.PI / 180;
-      if (groundedSkybox) groundedSkybox.rotation.y = rotRad;
-      if (panoActive && scene.environmentRotation) scene.environmentRotation.y = rotRad;
-      if (panoActive && scene.backgroundRotation) scene.backgroundRotation.y = rotRad;
-
       var r = Math.max(4, modelRadius || 5);
-      var sunDir = sunBaseVec.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), panoActive ? rotRad : 0);
+      var target = curM && modelCenter ? modelCenter : new THREE.Vector3(0, 0.75, 0);
+
+      if (!panoEnabled) {
+        sun.position.set(target.x + r * 1.4, target.y + r * 2.5, target.z + r * 1.1);
+        sun.target.position.copy(target);
+        sun.target.updateMatrixWorld();
+        return;
+      }
+
+      var rotRad = (+panoRotEl.value || 0) * Math.PI / 180;
+      if (groundedSkybox) groundedSkybox.rotation.y = rotRad;
+      if (scene.environmentRotation) scene.environmentRotation.y = rotRad;
+      if (scene.backgroundRotation) scene.backgroundRotation.y = rotRad;
+
+      var sunDir = sunBaseVec.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), rotRad);
       sunDir.y = Math.max(0.32, sunDir.y);
       sunDir.normalize();
 
-      var target = curM ? modelCenter : new THREE.Vector3(0, 0.7, 0);
       sun.position.copy(target).addScaledVector(sunDir, r * 3.2);
       sun.target.position.copy(target);
       sun.target.updateMatrixWorld();
@@ -2251,16 +2613,15 @@
     }
 
     function rebuildGroundedSkybox() {
-      if (!P || !T) return;
+      if (!P || !T || !activeEnvTex || !panoEnabled) return;
+      var THREE = T.THREE;
       if (groundedSkybox) {
         scene.remove(groundedSkybox);
         groundedSkybox.geometry.dispose();
         groundedSkybox.material.dispose();
         groundedSkybox = null;
       }
-      if (!panoActive || !activeEnvTex) return;
-      var THREE = T.THREE;
-      var scaleMul = parseFloat(skyScaleEl.value) || 1.0;
+      var scaleMul = +skyScaleEl.value || 1.0;
       var baseR = Math.max(4.0, Math.min(16, modelRadius || 4.8));
       var skyHeight = THREE.MathUtils.clamp(baseR * 0.84, 3.8, 12.0) * scaleMul;
       var skyRadius = Math.max(85, skyHeight * 18, baseR * 16);
@@ -2279,95 +2640,104 @@
       syncPanoramaRotationAndSun();
     }
 
+    function syncPanoGroundScale() {
+      if (!planarReflector || !T) return;
+      var r = Math.max(4, modelRadius || 4.8);
+      var patchScale = Math.max(1, r / 4.8);
+      groundDetailMesh.scale.setScalar(patchScale);
+      planarReflector.scale.setScalar(patchScale);
+      shadowPlane.scale.setScalar(Math.max(1, r / 5));
+
+      var shBox = r * 1.45;
+      sun.shadow.camera.left = -shBox;
+      sun.shadow.camera.right = shBox;
+      sun.shadow.camera.top = shBox;
+      sun.shadow.camera.bottom = -shBox;
+      sun.shadow.camera.near = 0.2;
+      sun.shadow.camera.far = r * 9;
+      sun.shadow.camera.updateProjectionMatrix();
+
+      bakeVehicleContactAO();
+    }
+
     function updatePipelineControls() {
-      if (!renderer || !T) return;
+      if (!T || !renderer || !scene) return;
       var THREE = T.THREE;
 
-      if (!panoActive) {
-        if (groundedSkybox) groundedSkybox.visible = false;
+      var sssOn = chkSSSEl.checked;
+      if (curM && curM.userData && curM.userData.allMaterials) {
+        curM.userData.allMaterials.forEach(function (m) {
+          if (m && m.isMeshPhysicalMaterial && m.userData.baseSheen !== undefined) {
+            m.sheen = sssOn ? m.userData.baseSheen : 0;
+          }
+        });
+      }
+
+      if (!panoEnabled) {
         if (planarReflector) planarReflector.visible = false;
         if (groundDetailMesh) groundDetailMesh.visible = false;
         if (shadowPlane) shadowPlane.visible = false;
         if (aoPlane) aoPlane.visible = false;
         if (rimLight) rimLight.visible = false;
-        renderer.shadowMap.enabled = false;
-        renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.0;
-        scene.background = null;
+        if (groundedSkybox) groundedSkybox.visible = false;
+        sun.castShadow = false;
+        hemi.intensity = 0.8;
         scene.fog = null;
+        scene.background = null;
         scene.environment = defaultEnvTex;
         if (scene.environmentRotation) scene.environmentRotation.y = 0;
+        if (scene.backgroundRotation) scene.backgroundRotation.y = 0;
         controls.maxPolarAngle = Math.PI;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.0;
+        syncPanoramaRotationAndSun();
         return;
       }
 
+      hemi.intensity = 0.38;
       controls.maxPolarAngle = Math.PI * 0.488;
       if (groundedSkybox) groundedSkybox.visible = true;
-      scene.background = new THREE.Color(0x9fb6cc);
 
-      var refl = parseFloat(reflEl.value) || 0;
       if (planarReflector) {
+        var refl = +reflStrengthEl.value || 0;
         planarReflector.visible = refl > 0.005;
         planarReflector.material.uniforms.uOpacity.value = refl;
       }
-      if (groundDetailMat && groundDetailMesh) {
-        groundDetailMat.bumpScale = parseFloat(bumpEl.value) || 0;
+      if (groundDetailMesh && groundDetailMat) {
+        groundDetailMat.bumpScale = +bumpScaleEl.value || 0;
         var isAsphalt = (currentSceneKey === "parkiran" || currentSceneKey === "sawah" || currentSceneKey === "custom");
         groundDetailMesh.visible = isAsphalt && groundDetailMat.bumpScale > 0.001;
       }
       if (bloomPass) {
-        bloomPass.strength = parseFloat(bloomEl.value) || 0;
+        bloomPass.strength = +bloomStrengthEl.value || 0;
         bloomPass.enabled = bloomPass.strength > 0.005;
       }
 
-      var shOn = chkShadow.checked;
-      renderer.shadowMap.enabled = shOn;
+      var shOn = chkShadowEl.checked;
+      sun.castShadow = shOn;
       if (shadowPlane) shadowPlane.visible = shOn;
-      if (aoPlane) aoPlane.visible = !!curM && chkAO.checked;
-      if (rimLight) rimLight.visible = chkRim.checked;
+      if (aoPlane) aoPlane.visible = !!curM && chkAOEl.checked;
+      if (rimLight) rimLight.visible = chkRimEl.checked;
 
-      var sssOn = chkSSS.checked;
-      if (curM && curM.userData && Array.isArray(curM.userData.allMaterials)) {
-        curM.userData.allMaterials.forEach(function (m) {
-          if (m && m.isMeshPhysicalMaterial && m._baseSheen !== undefined) {
-            m.sheen = sssOn ? m._baseSheen : 0;
-          }
-        });
-      }
+      renderer.toneMapping = chkACESEl.checked ? THREE.ACESFilmicToneMapping : (THREE.NeutralToneMapping || THREE.ACESFilmicToneMapping);
+      renderer.toneMappingExposure = +exposureValEl.value || 0.98;
 
-      renderer.toneMapping = chkACES.checked ? THREE.ACESFilmicToneMapping : THREE.NeutralToneMapping;
-      renderer.toneMappingExposure = parseFloat(exposureEl.value) || 0.98;
-
-      var dens = (parseFloat(fogEl.value) || 0) * Math.min(1, 5.5 / Math.max(4, modelRadius || 5.5));
+      var dens = (+fogDensityEl.value || 0) * Math.min(1, 5.5 / Math.max(4, modelRadius || 5.5));
       if (dens > 0.0001) {
         var preset = HDRI_PRESETS[currentSceneKey] || HDRI_PRESETS.parkiran;
         scene.fog = new THREE.FogExp2(preset.fogHex, dens);
       } else {
         scene.fog = null;
       }
-    }
-
-    function createCleanFallbackEquirect(THREE) {
-      var W = 512, H = 256, hor = Math.floor(H * 0.5);
-      var c = document.createElement("canvas"); c.width = W; c.height = H;
-      var g = c.getContext("2d");
-      var sky = g.createLinearGradient(0, 0, 0, hor);
-      sky.addColorStop(0, "#2a5f9e"); sky.addColorStop(0.65, "#7aaad8"); sky.addColorStop(1, "#d7e6f2");
-      g.fillStyle = sky; g.fillRect(0, 0, W, hor + 2);
-      var gnd = g.createLinearGradient(0, hor, 0, H);
-      gnd.addColorStop(0, "#78828c"); gnd.addColorStop(0.18, "#555d66"); gnd.addColorStop(1, "#3b4148");
-      g.fillStyle = gnd; g.fillRect(0, hor, W, H - hor);
-      var t = new THREE.CanvasTexture(c);
-      t.mapping = THREE.EquirectangularReflectionMapping;
-      t.colorSpace = THREE.SRGBColorSpace;
-      return t;
+      syncPanoramaRotationAndSun();
     }
 
     function loadEnvironmentPreset(sceneKey) {
       currentSceneKey = sceneKey || currentSceneKey;
       var token = ++envLoadToken;
-      return ensurePanoPipeline().then(function () {
-        if (token !== envLoadToken) return;
+
+      return ensurePanoRig().then(function () {
+        if (!panoEnabled || token !== envLoadToken) return;
         var THREE = T.THREE;
 
         if (currentSceneKey === "custom" && customEnvEntry) {
@@ -2375,6 +2745,7 @@
           scene.environment = customEnvEntry.pmremRT.texture;
           sunBaseVec.copy(customEnvEntry.sunVec);
           rebuildGroundedSkybox();
+          syncPanoGroundScale();
           updatePipelineControls();
           setBadge("");
           return;
@@ -2390,6 +2761,7 @@
           scene.environment = entry.pmremRT.texture;
           sunBaseVec.copy(entry.sunVec);
           rebuildGroundedSkybox();
+          syncPanoGroundScale();
           updatePipelineControls();
           setBadge("");
           return;
@@ -2400,57 +2772,90 @@
           activeEnvTex = fb;
           scene.environment = pmrem.fromEquirectangular(fb).texture;
           rebuildGroundedSkybox();
+          syncPanoGroundScale();
           updatePipelineControls();
         }
 
         var url = "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/" + quality + "/" + preset.slug + "_" + quality + ".hdr";
-        setBadge("Memuat panorama " + preset.label + " (" + quality.toUpperCase() + ")...");
+        setBadge("Memuat panorama 360\u00b0 " + preset.label + " (" + quality.toUpperCase() + ")...");
 
         rgbeLoader.load(
           url,
           function (hdrTex) {
             hdrTex.mapping = THREE.EquirectangularReflectionMapping;
             var pmremRT = pmrem.fromEquirectangular(hdrTex);
-            var sunVec = estimateHDRISunDirection(hdrTex);
+            var sunVec = estimateHDRISunDirection(THREE, hdrTex);
             hdriCache.set(cacheKey, { tex: hdrTex, pmremRT: pmremRT, sunVec: sunVec });
-            if (token !== envLoadToken || !panoActive) return;
+            if (token !== envLoadToken || !panoEnabled) return;
             activeEnvTex = hdrTex;
             scene.environment = pmremRT.texture;
             sunBaseVec.copy(sunVec);
             rebuildGroundedSkybox();
+            syncPanoGroundScale();
             updatePipelineControls();
             setBadge("");
           },
           function (xhr) {
-            if (token !== envLoadToken || !panoActive) return;
+            if (token !== envLoadToken || !panoEnabled) return;
             if (xhr && xhr.total > 0) {
               var pct = Math.min(99, Math.round((xhr.loaded / xhr.total) * 100));
-              setBadge("Memuat panorama " + preset.label + "... " + pct + "%");
+              setBadge("Memuat panorama 360\u00b0 " + preset.label + "... " + pct + "%");
             }
           },
           function () {
             if (token !== envLoadToken) return;
-            setBadge("Gagal memuat HDRI online (gunakan upload HDRI lokal)");
-            setTimeout(function () { setBadge(""); }, 3500);
+            setBadge("Gagal memuat HDRI online (gunakan upload .hdr/foto sendiri)");
+            setTimeout(function () { setBadge(""); }, 4000);
           }
         );
       });
     }
 
-    function setCameraAngle(angleKey) {
-      activeAngle = angleKey || activeAngle;
-      mount.querySelectorAll(".sr-gd-btn[data-angle]").forEach(function (b) {
+    function setPanoramaActive(on, sceneOverride) {
+      panoEnabled = !!on;
+      if (panoEnabled && !mode3d) mode3d = true;
+      updateUI();
+
+      if (!panoEnabled) {
+        envLoadToken++;
+        setBadge("");
+        updatePipelineControls();
+        return;
+      }
+
+      var targetScene = sceneOverride || currentSceneKey;
+      var runPano = function () {
+        loadEnvironmentPreset(targetScene).catch(function (err) {
+          showMsg("Gagal memuat panorama: " + err.message, true);
+        });
+      };
+
+      if (!curM || loadedUrl !== curMod().modelUrl || !stageReady) {
+        show3d(false).then(runPano);
+      } else {
+        preview.classList.add("sts3d-ready");
+        stage.classList.add("show");
+        onViewportResize();
+        renderer.setAnimationLoop(renderFrame);
+        runPano();
+      }
+    }
+
+    function applyCameraAngle(angleKey) {
+      activeAngle = angleKey || activeAngle || "front";
+      mount.querySelectorAll(".sr-abtn[data-angle]").forEach(function (b) {
         b.classList.toggle("active", b.getAttribute("data-angle") === activeAngle);
       });
-      if (!curM || !camera || !controls) return;
-      var style = shotStyleEl.value;
-      var offDeg = parseFloat(frontOffsetEl.value) || 0;
-      var mapShowcase = { front: 34, back: 214, right: 112, left: -68 };
-      var mapOrtho = { front: 0, back: 180, right: 90, left: -90 };
-      var baseDeg = (style === "showcase" ? mapShowcase : mapOrtho)[activeAngle] || 34;
+      if (!curM || !camera || !controls || !modelCenter) return;
+      var style = shotStyleEl ? shotStyleEl.value : "showcase";
+      var offDeg = +(frontOffsetEl ? frontOffsetEl.value : 0) || 0;
+      var baseMap = style === "showcase"
+        ? { front: 34, back: 214, right: 112, left: -68 }
+        : { front: 0, back: 180, right: 90, left: -90 };
+      var baseDeg = baseMap[activeAngle] !== undefined ? baseMap[activeAngle] : 34;
       var az = (baseDeg + offDeg) * Math.PI / 180;
-      var distFactor = parseFloat(camDistEl.value) || 1.06;
-      var heightFactor = parseFloat(camHeightEl.value) || 0.30;
+      var distFactor = +(camDistEl ? camDistEl.value : 1.06) || 1.06;
+      var heightFactor = +(camHeightEl ? camHeightEl.value : 0.30) || 0.30;
       var dist = modelRadius * 1.38 * distFactor;
       camera.position.set(
         modelCenter.x + Math.sin(az) * dist,
@@ -2465,14 +2870,22 @@
     }
 
     function fitModel(root) {
-      if (curM) scene.remove(curM);
-      curM = root; scene.add(root);
-      var aligned = cleanAndAlignModel(T.THREE, root);
-      modelBox = aligned.box;
-      modelCenter = aligned.center;
-      modelBaseY = aligned.baseY;
-      modelRadius = Math.max(aligned.size.x, aligned.size.y, aligned.size.z) || 4.5;
-      groundOffsetEl.value = "0.00";
+      if (curM && curM !== root) {
+        scene.remove(curM);
+        disposeObject3D(curM, livTex);
+      }
+      curM = root;
+      scene.add(root);
+
+      var bnd = prepareModelBounds(T.THREE, root);
+      modelBaseY = bnd.baseY;
+      var gOff = +(groundOffsetEl ? groundOffsetEl.value : 0) || 0;
+      root.position.y = modelBaseY + gOff;
+      root.updateMatrixWorld(true);
+
+      modelBox = visibleBox(T.THREE, root);
+      modelCenter = modelBox.getCenter(new T.THREE.Vector3());
+      modelRadius = bnd.radius || 4.8;
 
       camera.near = Math.max(modelRadius / 500, 0.04);
       camera.far = Math.max(modelRadius * 180, 1200);
@@ -2480,30 +2893,29 @@
       controls.minDistance = modelRadius * 0.28;
       controls.maxDistance = modelRadius * 14;
 
-      setCameraAngle(activeAngle);
-      syncGroundPatchScale();
-      bakeVehicleContactAO();
-      if (panoActive) {
+      applyCameraAngle(activeAngle);
+
+      if (panoEnabled && P) {
         rebuildGroundedSkybox();
-        updatePipelineControls();
-      } else {
-        syncPanoramaRotationAndSun();
+        syncPanoGroundScale();
       }
+      updatePipelineControls();
     }
 
-    function applyCurrentLiveryOpts() {
-      if (!curM || !livTex || !T) return;
-      applyLiveryToModel(T.THREE, curM, livTex, isBussid, {
-        includeGlass: chkLivGlass.checked,
-        flipV: chkFlipV.checked
-      });
+    function getLiveryOpts() {
+      return {
+        includeGlass: chkLivGlassEl ? chkLivGlassEl.checked : true,
+        flipV: chkFlipVEl ? chkFlipVEl.checked : false
+      };
     }
 
     function show3d(force) {
       var m = curMod(), lv = curLivs()[livIdx], id = ++runId;
-      if (!m.modelUrl) { showMsg("URL model 3D belum diisi.", true); return; }
+      if (!m.modelUrl) { showMsg("URL model 3D belum diisi.", true); return Promise.resolve(); }
+      isLoading3d = true;
+      updateUI();
       showMsg("Memuat engine 3D...");
-      ensureRenderer().then(function () {
+      return ensureRenderer().then(function () {
         if (id !== runId) return;
         if (curM && loadedUrl === m.modelUrl && !force) {
           if (sizeByUrl[m.modelUrl]) syncSize(sizeByUrl[m.modelUrl]);
@@ -2537,17 +2949,22 @@
                 fitModel(g.scene);
               });
             }
-            fitModel(buildBussidGroup(T.THREE, buf));
+            return buildBussidGroupAsync(T.THREE, renderer, buf, {
+              flipV: chkFlipVEl && chkFlipVEl.checked,
+              sssOn: !chkSSSEl || chkSSSEl.checked
+            }).then(function (grp) {
+              if (id !== runId) { disposeObject3D(grp); return; }
+              fitModel(grp);
+            });
           });
         });
       }).then(function () {
-        if (id !== runId) return;
-        var livOpts = { includeGlass: chkLivGlass.checked, flipV: chkFlipV.checked };
+        if (id !== runId || !curM) return;
         if (customLiv && customLiv.url) {
           showMsg("Memasang livery...");
           return fetchImageTexture(T.THREE, customLiv.url, !!customLiv.isBlob).then(function (tex) {
             if (id !== runId) return;
-            applyLiveryToModel(T.THREE, curM, tex, isBussid, livOpts);
+            applyLiveryToModel(T.THREE, curM, tex, isBussid, getLiveryOpts());
             if (livTex && livTex !== tex) livTex.dispose();
             livTex = tex;
           });
@@ -2556,188 +2973,240 @@
           showMsg("Memasang livery...");
           return fetchImageTexture(T.THREE, lv.img, false).then(function (tex) {
             if (id !== runId) return;
-            applyLiveryToModel(T.THREE, curM, tex, isBussid, livOpts);
+            applyLiveryToModel(T.THREE, curM, tex, isBussid, getLiveryOpts());
             if (livTex && livTex !== tex) livTex.dispose();
             livTex = tex;
           });
         }
-        if (livTex) { livTex.dispose(); livTex = null; }
         restoreDefaultLivery(curM);
       }).then(function () {
         if (id !== runId) return;
+        isLoading3d = false;
         stageReady = true;
-        preview.classList.add("sts3d-ready");
-        stage.classList.add("show");
-        onResize3d();
+        onViewportResize();
+        renderFrame();
         renderer.setAnimationLoop(renderFrame);
         hideMsg();
+        updateUI();
       }).catch(function (err) {
-        if (id === runId) showMsg("Gagal memuat 3D: " + err.message, true);
-      });
-    }
-
-    function activatePanorama(enable, sceneKey) {
-      panoActive = !!enable;
-      if (!mode3d && panoActive) mode3d = true;
-      updateUI();
-      if (!panoActive) {
-        setBadge("");
-        updatePipelineControls();
-        return;
-      }
-      if (!stageReady) show3d();
-      setBadge("Menyiapkan Panorama 360\u00b0...");
-      loadEnvironmentPreset(sceneKey || currentSceneKey).catch(function (err) {
-        setBadge("Gagal memuat panorama: " + err.message);
-        setTimeout(function () { setBadge(""); }, 3500);
-      });
-    }
-
-    // --- EVENT WIRING ---
-    panoToggleBtn.addEventListener("click", function () {
-      activatePanorama(!panoActive);
-    });
-
-    gearBtn.addEventListener("click", function (e) {
-      e.stopPropagation();
-      gearOpen = !gearOpen;
-      gearDrawer.classList.toggle("open", gearOpen);
-      gearBtn.classList.toggle("active", gearOpen);
-    });
-    gearClose.addEventListener("click", function (e) {
-      e.stopPropagation();
-      gearOpen = false;
-      gearDrawer.classList.remove("open");
-      gearBtn.classList.remove("active");
-    });
-    gearDrawer.addEventListener("click", function (e) { e.stopPropagation(); });
-    document.addEventListener("click", function (e) {
-      if (gearOpen && !preview.contains(e.target)) {
-        gearOpen = false;
-        gearDrawer.classList.remove("open");
-        gearBtn.classList.remove("active");
-      }
-    });
-
-    mount.querySelectorAll(".sr-gd-btn[data-scene]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        mount.querySelectorAll(".sr-gd-btn[data-scene]").forEach(function (b) { b.classList.toggle("active", b === btn); });
-        var sc = btn.getAttribute("data-scene");
-        var preset = HDRI_PRESETS[sc];
-        if (preset) panoRotEl.value = String(preset.baseRot);
-        activatePanorama(true, sc);
-      });
-    });
-
-    hdriQualityEl.addEventListener("change", function () {
-      if (panoActive && currentSceneKey !== "custom") loadEnvironmentPreset(currentSceneKey);
-    });
-
-    customPanoIn.addEventListener("change", function () {
-      var f = customPanoIn.files && customPanoIn.files[0];
-      customPanoIn.value = "";
-      if (!f) return;
-      panoActive = true;
-      if (!mode3d) mode3d = true;
-      updateUI();
-      if (!stageReady) show3d();
-      setBadge("Memuat panorama kustom " + f.name + "...");
-      ensurePanoPipeline().then(function () {
-        var THREE = T.THREE;
-        var u = URL.createObjectURL(f);
-        if (/\.hdr$/i.test(f.name)) {
-          rgbeLoader.load(u, function (hdrTex) {
-            URL.revokeObjectURL(u);
-            hdrTex.mapping = THREE.EquirectangularReflectionMapping;
-            if (customEnvEntry) { customEnvEntry.tex.dispose(); customEnvEntry.pmremRT.dispose(); }
-            customEnvEntry = { tex: hdrTex, pmremRT: pmrem.fromEquirectangular(hdrTex), sunVec: estimateHDRISunDirection(hdrTex) };
-            mount.querySelectorAll(".sr-gd-btn[data-scene]").forEach(function (b) { b.classList.remove("active"); });
-            loadEnvironmentPreset("custom");
-          }, undefined, function () { URL.revokeObjectURL(u); setBadge("Gagal membaca file .hdr"); });
-        } else {
-          new THREE.TextureLoader().load(u, function (tex) {
-            URL.revokeObjectURL(u);
-            tex.mapping = THREE.EquirectangularReflectionMapping;
-            tex.colorSpace = THREE.SRGBColorSpace;
-            if (customEnvEntry) { customEnvEntry.tex.dispose(); customEnvEntry.pmremRT.dispose(); }
-            customEnvEntry = { tex: tex, pmremRT: pmrem.fromEquirectangular(tex), sunVec: new THREE.Vector3(0.5, 0.72, 0.45).normalize() };
-            mount.querySelectorAll(".sr-gd-btn[data-scene]").forEach(function (b) { b.classList.remove("active"); });
-            loadEnvironmentPreset("custom");
-          }, undefined, function () { URL.revokeObjectURL(u); setBadge("Gagal membaca gambar panorama"); });
+        if (id === runId) {
+          isLoading3d = false;
+          updateUI();
+          showMsg("Gagal memuat 3D: " + err.message, true);
         }
       });
-    });
-
-    panoRotEl.addEventListener("input", syncPanoramaRotationAndSun);
-    skyScaleEl.addEventListener("input", function () { if (panoActive) rebuildGroundedSkybox(); });
-    groundOffsetEl.addEventListener("input", function () {
-      if (!curM) return;
-      curM.position.y = modelBaseY + (parseFloat(groundOffsetEl.value) || 0);
-      curM.updateMatrixWorld(true);
-    });
-
-    [exposureEl, reflEl, bloomEl, fogEl, bumpEl, chkShadow, chkAO, chkRim, chkSSS, chkACES].forEach(function (ctrlEl) {
-      ctrlEl.addEventListener("input", updatePipelineControls);
-      ctrlEl.addEventListener("change", updatePipelineControls);
-    });
-
-    chkFlipV.addEventListener("change", function () {
-      var f = chkFlipV.checked;
-      if (curM && curM.userData && curM.userData.texCache) {
-        curM.userData.texCache.forEach(function (t) {
-          if (t) { t.repeat.y = f ? -1 : 1; t.offset.y = f ? 1 : 0; }
-        });
-      }
-      applyCurrentLiveryOpts();
-    });
-
-    chkLivGlass.addEventListener("change", applyCurrentLiveryOpts);
-
-    mount.querySelectorAll(".sr-gd-btn[data-angle]").forEach(function (b) {
-      b.addEventListener("click", function () { setCameraAngle(b.getAttribute("data-angle")); });
-    });
-    [shotStyleEl, frontOffsetEl, camDistEl, camHeightEl].forEach(function (el) {
-      el.addEventListener("input", function () { setCameraAngle(activeAngle); });
-      el.addEventListener("change", function () { setCameraAngle(activeAngle); });
-    });
-
-    // Fullsize toggle
-    function syncFullsize(isFull) {
-      preview.classList.toggle("sr-is-full", isFull);
-      document.body.classList.toggle("sr-full-lock", isFull);
-      fullBtn.classList.toggle("active", isFull);
-      requestAnimationFrame(onResize3d);
     }
-    fullBtn.addEventListener("click", function () {
-      var inNative = document.fullscreenElement === preview;
-      var inCss = preview.classList.contains("sr-is-full");
-      if (inNative || inCss) {
-        if (inNative && document.exitFullscreen) document.exitFullscreen().catch(function () {});
-        syncFullsize(false);
-      } else {
-        syncFullsize(true);
-        if (preview.requestFullscreen) preview.requestFullscreen().catch(function () {});
-      }
-    });
-    document.addEventListener("fullscreenchange", function () {
-      if (!document.fullscreenElement && preview.classList.contains("sr-is-full")) syncFullsize(false);
-    });
 
     function switchMod(delta) {
       if (mods.length <= 1) return;
+      runId++;
+      isLoading3d = false;
       modIdx = (modIdx + delta + mods.length) % mods.length;
       livIdx = 0;
       useLivery = false;
       customLiv = null;
       if (chkUseLiv) chkUseLiv.checked = false;
-      stageReady = false;
+      if (groundOffsetEl) groundOffsetEl.value = "0.00";
+      stageReady = !!(curM && loadedUrl === curMod().modelUrl);
       mode3d = true;
+      if (!stageReady && renderer) renderer.setAnimationLoop(null);
+      hideMsg();
       renderThumbs();
       updateUI();
-      show3d();
     }
     if (modPrev) modPrev.addEventListener("click", function () { switchMod(-1); });
     if (modNext) modNext.addEventListener("click", function () { switchMod(1); });
+
+    // Gear button & outside-click close
+    gearBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      setGearOpen(!gearOpen);
+    });
+    gpClose.addEventListener("click", function (e) {
+      e.stopPropagation();
+      setGearOpen(false);
+    });
+    gearPanel.addEventListener("click", function (e) { e.stopPropagation(); });
+    document.addEventListener("click", function (e) {
+      if (gearOpen && !gearPanel.contains(e.target) && e.target !== gearBtn) setGearOpen(false);
+    });
+
+    // Panorama toggle button below Coba Livery
+    panoToggle.addEventListener("click", function () {
+      setPanoramaActive(!panoEnabled);
+    });
+
+    // Scene preset buttons inside Gear
+    mount.querySelectorAll(".sr-sbtn[data-scene]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        mount.querySelectorAll(".sr-sbtn[data-scene]").forEach(function (b) { b.classList.toggle("active", b === btn); });
+        var key = btn.getAttribute("data-scene");
+        var preset = HDRI_PRESETS[key];
+        if (preset && panoRotEl) panoRotEl.value = String(preset.baseRot);
+        if (!panoEnabled) setPanoramaActive(true, key);
+        else loadEnvironmentPreset(key);
+      });
+    });
+
+    if (hdriQualityEl) {
+      hdriQualityEl.addEventListener("change", function () {
+        if (!panoEnabled) setPanoramaActive(true);
+        else if (currentSceneKey !== "custom") loadEnvironmentPreset(currentSceneKey);
+      });
+    }
+
+    if (customPanoInput) {
+      customPanoInput.addEventListener("change", function () {
+        var f = customPanoInput.files && customPanoInput.files[0];
+        customPanoInput.value = "";
+        if (!f) return;
+        if (!panoEnabled) {
+          panoEnabled = true;
+          if (!mode3d) mode3d = true;
+          updateUI();
+        }
+        setBadge("Memuat panorama kustom " + f.name + "...");
+        ensurePanoRig().then(function () {
+          var THREE = T.THREE;
+          var u = URL.createObjectURL(f);
+          var applyCustomEntry = function (entry) {
+            if (customEnvEntry) { customEnvEntry.tex.dispose(); customEnvEntry.pmremRT.dispose(); }
+            customEnvEntry = entry;
+            mount.querySelectorAll(".sr-sbtn[data-scene]").forEach(function (b) { b.classList.remove("active"); });
+            loadEnvironmentPreset("custom");
+            if (!curM) show3d();
+          };
+          if (/\.hdr$/i.test(f.name)) {
+            rgbeLoader.load(u, function (hdrTex) {
+              URL.revokeObjectURL(u);
+              hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+              applyCustomEntry({ tex: hdrTex, pmremRT: pmrem.fromEquirectangular(hdrTex), sunVec: estimateHDRISunDirection(THREE, hdrTex) });
+            }, undefined, function () {
+              URL.revokeObjectURL(u); setBadge(""); showMsg("Gagal membaca file .hdr.", true);
+            });
+          } else {
+            new THREE.TextureLoader().load(u, function (tex) {
+              URL.revokeObjectURL(u);
+              tex.mapping = THREE.EquirectangularReflectionMapping;
+              tex.colorSpace = THREE.SRGBColorSpace;
+              applyCustomEntry({ tex: tex, pmremRT: pmrem.fromEquirectangular(tex), sunVec: new THREE.Vector3(0.5, 0.72, 0.45).normalize() });
+            }, undefined, function () {
+              URL.revokeObjectURL(u); setBadge(""); showMsg("Gagal membaca foto panorama.", true);
+            });
+          }
+        });
+      });
+    }
+
+    if (panoRotEl) panoRotEl.addEventListener("input", syncPanoramaRotationAndSun);
+    if (skyScaleEl) skyScaleEl.addEventListener("input", rebuildGroundedSkybox);
+    if (groundOffsetEl) {
+      groundOffsetEl.addEventListener("input", function () {
+        if (!curM) return;
+        curM.position.y = modelBaseY + (+groundOffsetEl.value || 0);
+        curM.updateMatrixWorld(true);
+        if (T) {
+          modelBox = visibleBox(T.THREE, curM);
+          modelCenter = modelBox.getCenter(new T.THREE.Vector3());
+        }
+      });
+    }
+
+    [exposureValEl, reflStrengthEl, bloomStrengthEl, fogDensityEl, bumpScaleEl, chkShadowEl, chkAOEl, chkRimEl, chkSSSEl, chkACESEl].forEach(function (ctrlEl) {
+      if (!ctrlEl) return;
+      ctrlEl.addEventListener("input", updatePipelineControls);
+      ctrlEl.addEventListener("change", updatePipelineControls);
+    });
+
+    if (chkFlipVEl) {
+      chkFlipVEl.addEventListener("change", function () {
+        var f = chkFlipVEl.checked;
+        if (curM && curM.userData && curM.userData.texCache) {
+          curM.userData.texCache.forEach(function (t) {
+            if (t && t.isTexture) { t.repeat.y = f ? -1 : 1; t.offset.y = f ? 1 : 0; t.needsUpdate = true; }
+          });
+        }
+        if (curM && livTex && (useLivery || customLiv)) {
+          applyLiveryToModel(T.THREE, curM, livTex, isBussid, getLiveryOpts());
+        }
+      });
+    }
+
+    if (chkLivGlassEl) {
+      chkLivGlassEl.addEventListener("change", function () {
+        if (curM && livTex && (useLivery || customLiv)) {
+          applyLiveryToModel(T.THREE, curM, livTex, isBussid, getLiveryOpts());
+        }
+      });
+    }
+
+    // Camera angle & Fullsize controls
+    mount.querySelectorAll(".sr-abtn[data-angle]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        if (!mode3d) { mode3d = true; updateUI(); show3d(); }
+        applyCameraAngle(b.getAttribute("data-angle"));
+      });
+    });
+    [shotStyleEl, frontOffsetEl, camDistEl, camHeightEl].forEach(function (cEl) {
+      if (!cEl) return;
+      cEl.addEventListener("input", function () { applyCameraAngle(activeAngle); });
+      cEl.addEventListener("change", function () { applyCameraAngle(activeAngle); });
+    });
+
+    function syncFullsizeState(isFull) {
+      mount.classList.toggle("is-fullsize", isFull);
+      document.body.classList.toggle("sr-fullsize-lock", isFull);
+      if (fullsizeBtn) fullsizeBtn.classList.toggle("active", isFull);
+      if (fsCornerBtn) fsCornerBtn.classList.toggle("active", isFull);
+      requestAnimationFrame(onViewportResize);
+    }
+    function toggleFullsize() {
+      var inNative = document.fullscreenElement === mount;
+      var inCss = mount.classList.contains("is-fullsize");
+      if (inNative || inCss) {
+        try {
+          if (screen.orientation && typeof screen.orientation.unlock === "function") screen.orientation.unlock();
+        } catch (e) {}
+        if (inNative && document.exitFullscreen) {
+          document.exitFullscreen().catch(function () {});
+        }
+        syncFullsizeState(false);
+      } else {
+        syncFullsizeState(true);
+        if (mount.requestFullscreen) {
+          mount.requestFullscreen().then(function () {
+            if (screen.orientation && typeof screen.orientation.lock === "function") {
+              screen.orientation.lock("landscape").catch(function () {});
+            }
+          }).catch(function () {});
+        }
+      }
+    }
+    if (fullsizeBtn) fullsizeBtn.addEventListener("click", toggleFullsize);
+    if (fsCornerBtn) fsCornerBtn.addEventListener("click", function (e) { e.stopPropagation(); toggleFullsize(); });
+    if (load3dBtn) {
+      load3dBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        mode3d = true;
+        show3d();
+      });
+    }
+    document.addEventListener("fullscreenchange", function () {
+      if (!document.fullscreenElement && mount.classList.contains("is-fullsize")) {
+        try {
+          if (screen.orientation && typeof screen.orientation.unlock === "function") screen.orientation.unlock();
+        } catch (e) {}
+        syncFullsizeState(false);
+      } else if (document.fullscreenElement === mount) {
+        syncFullsizeState(true);
+      }
+    });
+    window.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        if (gearOpen) setGearOpen(false);
+        else if (mount.classList.contains("is-fullsize") && !document.fullscreenElement) syncFullsizeState(false);
+      }
+    });
 
     if (chkUseLiv) {
       chkUseLiv.addEventListener("change", function () {
@@ -2748,7 +3217,6 @@
           updateUI();
         }
         if (curM && loadedUrl === curMod().modelUrl && !useLivery) {
-          if (livTex) { livTex.dispose(); livTex = null; }
           restoreDefaultLivery(curM);
           hideMsg();
         } else {
@@ -2813,36 +3281,25 @@
       if (!curLivs().length) return;
       mode3d = !mode3d;
       updateUI();
-      if (mode3d) show3d();
-      else { runId++; if (renderer) renderer.setAnimationLoop(null); hideMsg(); }
+      if (mode3d) {
+        if (stageReady && curM && loadedUrl === curMod().modelUrl) {
+          onViewportResize();
+          renderer.setAnimationLoop(renderFrame);
+        }
+      } else {
+        runId++;
+        isLoading3d = false;
+        if (renderer) renderer.setAnimationLoop(null);
+        hideMsg();
+        setGearOpen(false);
+        updateUI();
+      }
     });
     msgRl.addEventListener("click", function () { mode3d = true; updateUI(); show3d(true); });
 
     renderThumbs();
     updateUI();
     syncAuthor();
-
-    if (mode3d) {
-      var triggerAuto3d = function () {
-        var run = function () { if (mode3d) show3d(); };
-        if (typeof window.requestIdleCallback === "function") {
-          window.requestIdleCallback(run, { timeout: 1200 });
-        } else {
-          setTimeout(run, 150);
-        }
-      };
-      if ("IntersectionObserver" in window) {
-        var io = new IntersectionObserver(function (entries) {
-          if (entries.some(function (e) { return e.isIntersecting; })) {
-            io.disconnect();
-            triggerAuto3d();
-          }
-        }, { rootMargin: "150px 0px" });
-        io.observe(mount);
-      } else {
-        triggerAuto3d();
-      }
-    }
   }
 
   // =========================================================
