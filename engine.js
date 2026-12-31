@@ -2074,6 +2074,17 @@
 
     function curMod() { return mods[modIdx]; }
     function curLivs() { var m = curMod(); return Array.isArray(m.liveries) ? m.liveries : []; }
+    function getModPoster(idx) {
+      var m = mods[idx];
+      if (m && m.poster && m.poster.trim()) return m.poster.trim();
+      var bankImg = document.querySelector('#srPosterBank img[data-sr-poster="' + idx + '"]');
+      if (!bankImg) {
+        var bankList = document.querySelectorAll("#srPosterBank img");
+        if (bankList && bankList[idx]) bankImg = bankList[idx];
+      }
+      if (bankImg && bankImg.getAttribute("src")) return bankImg.getAttribute("src").trim();
+      return "";
+    }
 
     function setBadge(txt) {
       if (!txt || hideModeBtn) {
@@ -2237,7 +2248,8 @@
     var stageReady = false;
     function updateUI() {
       var m = curMod(), livs = curLivs(), lv = livs[livIdx];
-      var hasPoster = !!(m.poster && m.poster.trim());
+      var posterSrc = getModPoster(modIdx);
+      var hasPoster = !!posterSrc;
       var isLoadedThisMod = stageReady && curM && loadedUrl === m.modelUrl;
       var showStageNow = mode3d && isLoadedThisMod;
       var showPosterNow = mode3d && hasPoster;
@@ -2248,7 +2260,7 @@
 
       if (posterImg) {
         if (hasPoster) {
-          var pUrl = resizeBloggerImg(m.poster.trim(), "s1600");
+          var pUrl = posterSrc.indexOf("data:") === 0 ? posterSrc : resizeBloggerImg(posterSrc, "s1600");
           if (posterImg.getAttribute("data-src") !== pUrl) {
             posterImg.setAttribute("data-src", pUrl);
             posterImg.src = pUrl;
